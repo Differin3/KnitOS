@@ -40,6 +40,9 @@ global user_sectest_size
 global user_sftp_server_start
 global user_sftp_server_end
 global user_sftp_server_size
+global user_nano_start
+global user_nano_end
+global user_nano_size
 
 user_demo_start:
     incbin "user/hello.elf"
@@ -118,3 +121,9 @@ user_sftp_server_start:
 user_sftp_server_end:
 user_sftp_server_size:
     dd user_sftp_server_end - user_sftp_server_start
+
+user_nano_start:
+    incbin "user/nano.elf"
+user_nano_end:
+user_nano_size:
+    dd user_nano_end - user_nano_start

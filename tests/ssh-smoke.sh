@@ -9,6 +9,8 @@
 #   * `sshkey add|list|remove` management and its root-only rule,
 #   * SFTP subsystem: sftp put/get/ls/mkdir/rename/rm/rmdir and scp
 #     upload/download of a 64 KiB file (OpenSSH SFTP mode),
+#   * user-shell tools: ls -l, grep, rmdir, date, and nano editing a file
+#     over an interactive PTY (X, Ctrl+O, Ctrl+X, then sftp get),
 #   * the auth attempt limit,
 #   * parallel sessions (two interactive + one exec at once),
 #   * an interactive session survives > 60 s of idling,
@@ -81,6 +83,15 @@ scp_get = os.path.join(TMP, "scp-out.bin")
 sftp_data = bytes(((i * 37 + 11) & 0xFF) for i in range(65536))
 with open(sftp_local, "wb") as f:
     f.write(sftp_data)
+tools_local = os.path.join(TMP, "tools-in.txt")
+nano_local = os.path.join(TMP, "nano-in.txt")
+nano_get = os.path.join(TMP, "nano-out.txt")
+tools_data = b"alpha\nbeta\ngamma\n"
+nano_data = b"hello\nworld\n"
+with open(tools_local, "wb") as f:
+    f.write(tools_data)
+with open(nano_local, "wb") as f:
+    f.write(nano_data)
 
 askpass_demo = os.path.join(TMP, "askpass-demo.sh")
 askpass_wrong = os.path.join(TMP, "askpass-wrong.sh")
@@ -415,7 +426,9 @@ def main():
         "ls /home/demo\n"
         "rm /home/demo/sftp_renamed.bin\n"
         "rmdir /home/demo/sftp_dir\n"
-    ) % (sftp_local, sftp_get)
+        "put %s /home/demo/tools_test.txt\n"
+        "put %s /home/demo/nano_test.txt\n"
+    ) % (sftp_local, sftp_get, tools_local, nano_local)
     rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
                               batch.encode(), timeout=240)
     got_ok = os.path.exists(sftp_get) and open(sftp_get, "rb").read() == sftp_data
@@ -431,6 +444,53 @@ def main():
           "rc=%d got_ok=%s err=%r" % (rc, got_ok, err[-300:]))
     rc, out, err = run_ssh("demo", "rm /home/demo/scp_put.bin", extra=KEY_OPTS)
     check("cleanup scp file", rc == 0, "rc=%d err=%r" % (rc, err[-200:]))
+    time.sleep(1.0)
+
+    # ---- user shell tools: ls -l, grep, rmdir, date, nano ----
+    print("== user shell tools (ls -l, grep, rmdir, date, nano)")
+    rc, out, err = run_ssh("demo", "ls -l /home/demo", extra=KEY_OPTS)
+    check("ls -l shows mode/size", rc == 0 and b"mode=" in out and b"tools_test.txt" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("demo", "grep beta /home/demo/tools_test.txt", extra=KEY_OPTS)
+    check("grep finds line", rc == 0 and out.strip().endswith(b"beta") and b"alpha" not in out,
+          "rc=%d out=%r" % (rc, out[-200:]))
+    rc, out, err = run_ssh("demo", "grep -n -i ALPHA /home/demo/tools_test.txt", extra=KEY_OPTS)
+    check("grep -n -i", rc == 0 and b"1:alpha" in out, "rc=%d out=%r" % (rc, out[-200:]))
+    rc, out, err = run_ssh("demo", "grep -v beta /home/demo/tools_test.txt", extra=KEY_OPTS)
+    check("grep -v", rc == 0 and b"alpha" in out and b"gamma" in out and b"beta" not in out,
+          "rc=%d out=%r" % (rc, out[-200:]))
+    rc, out, err = run_ssh("demo", "date", extra=KEY_OPTS)
+    check("date has no usage noise", rc == 0 and b"Usage: setdate" not in out,
+          "rc=%d out=%r" % (rc, out[-200:]))
+    rc, out, err = run_ssh("demo", "mkdir /home/demo/rmtest", extra=KEY_OPTS)
+    rc2, out2, err2 = run_ssh("demo", "rmdir /home/demo/rmtest", extra=KEY_OPTS)
+    check("rmdir removes empty dir", rc == 0 and rc2 == 0 and
+          b"not found" not in out2 and b"failed" not in out2,
+          "rc=%d rc2=%d out2=%r err2=%r" % (rc, rc2, out2[-200:], err2[-200:]))
+    s = Interactive("demo", extra=KEY_OPTS)
+    try:
+        ready = s.wait_for(b"demo@knitos", 25)
+        check("nano: interactive shell ready", ready, "text=%r" % s.text()[-300:])
+        if ready:
+            s.send(b"nano /home/demo/nano_test.txt\n")
+            started = s.wait_for(b"KnitOS nano", 20)
+            check("nano starts in PTY", started, "text=%r" % s.text()[-300:])
+            if started:
+                s.send(b"X")
+                s.pump(0.6)
+                s.send(b"\x0f")   # Ctrl+O = save
+                s.pump(0.6)
+                s.send(b"\x18")   # Ctrl+X = exit
+                exited = s.wait_for(b"demo@knitos", 25)
+                check("nano saves and exits", exited, "text=%r" % s.text()[-300:])
+    finally:
+        s.close()
+    rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                              ("get /home/demo/nano_test.txt %s\n" % nano_get).encode(),
+                              timeout=90)
+    data_ok = os.path.exists(nano_get) and open(nano_get, "rb").read() == b"Xhello\nworld\n"
+    check("nano edit persisted", rc == 0 and data_ok,
+          "rc=%d data_ok=%s err=%r" % (rc, data_ok, err[-200:]))
     time.sleep(1.0)
 
     # ---- auth attempt limit ----

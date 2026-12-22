@@ -79,6 +79,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - `chmod`, `chown`, `chgrp`, `su`, `useradd`, `userdel`
 - Independent shell **sessions**
 - Line editor: history, Tab-completion, cursor movement
+- User-space CLI tools over SSH: `ls -l`, `grep [-i] [-n] [-v]`, `rmdir`, full-screen `nano` editor (`^O`/`^S` save, `^X` exit), `sshkey`
 
 </td></tr>
 </table>
@@ -270,9 +271,11 @@ tests/ci-smoke.sh --skip-build # reuse the existing myos.iso
 networking and checks the SSHv2 server with the host OpenSSH client: password
 and public-key auth, legacy FNV→PBKDF2 migration, `sshkey` management,
 rejected passwords/keys, the auth-attempt limit, parallel sessions, 64 KiB
-`sftp`/`scp` transfers and remote file operations, an interactive session
-idling for 70 s, loss-free 20 KB output, host-key persistence across a reboot,
-and `sshd.conf` options (port, banner, password/root toggles, `MaxSessions`)
+`sftp`/`scp` transfers and remote file operations, user-shell tools (`ls -l`,
+`grep`, `rmdir`, `date`, interactive `nano` edit/save through a PTY), an
+interactive session idling for 70 s, loss-free 20 KB output, host-key
+persistence across a reboot, and `sshd.conf` options (port, banner,
+password/root toggles, `MaxSessions`)
 (needs the OpenSSH client: `ssh`, `sftp`, `scp`, `ssh-keygen`):
 
 ```bash

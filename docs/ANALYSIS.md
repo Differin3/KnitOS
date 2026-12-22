@@ -104,3 +104,25 @@ Sprint 5: финальная очистка и верификация release ca
 - Ограничение: `.user`-секция и BSS ядра растут (sftp-server ~21 КБ);
   до границы `ELF_USER_VA_MIN=8 МиБ` остаётся ~110 КБ — при следующем
   добавлении user-бинарников стоит вынести их из ядра/уменьшить BSS.
+
+## Инструменты user-shell: nano, grep, rmdir, ls -l (2026-12-23)
+
+Жалоба пользователя: `nano my.txt` в SSH-сессии завершался
+`sh: nano: not found` (консольный `nano` недоступен через `SYS_KCMD`).
+Аудит оболочки выявил ещё несколько проблем: `ls -l`/`ls -la` падали как
+`ls: -l: no such directory`, отсутствовали `grep` и `rmdir`, а консольная
+`date` печатала лишнюю строку usage.
+
+- `user/nano.c` — полноэкранный редактор для raw-PTY: ANSI-экран 80×24,
+  буфер 32 КБ, вставка/удаление, Enter/Tab, стрелки, Home/End,
+  `^O`/`^S` сохранение, `^X` выход с запросом сохранения при изменениях.
+  Собирается в `/tmp/nano.elf`, вшит в `boot/user_demo.asm`.
+- `user/sh.c`: `ls [-l]`, `grep [-i] [-n] [-v] <pattern> <file>...`,
+  `rmdir <dir>`; help и автодополнение обновлены.
+- `kernel/kernel.cpp`: из команды `date` удалена лишняя строка
+  `Usage: setdate ...`.
+- Тесты: `ssh-smoke` проверяет `ls -l`, `grep` (обычный, `-n -i`, `-v`),
+  `date`, `rmdir` и интерактивный `nano` (вставка `X`, `^O`, `^X`, затем
+  `sftp get` сверяет `Xhello\nworld\n`); `ci-smoke` и `ssh-smoke` — PASS.
+- Размер ядра: `size iso/boot/kernel.bin` → text 640199, bss 6604005,
+  до границы 8 МиБ остаётся ~93 КБ.

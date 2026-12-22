@@ -208,6 +208,130 @@ static void sshkey_cmd(int argc, char** argv) {
     }
 }
 
+/* ---------------- ls / rmdir / grep ---------------- */
+static void sh_ls_long(const char* name, const struct stat* st) {
+    printf("%s  mode=%u size=%u <%s>\n", name, st->mode, st->size,
+           (st->flags & FS_FLAG_DIRECTORY) ? "dir" : "file");
+}
+
+static void sh_ls(char** argv) {
+    int longfmt = 0;
+    const char* target = 0;
+    for (int i = 1; argv[i]; i++) {
+        if (argv[i][0] == '-' && argv[i][1]) {
+            for (const char* p = argv[i] + 1; *p; p++) if (*p == 'l') longfmt = 1;
+        } else if (!target) {
+            target = argv[i];
+        }
+    }
+    char cwdbuf[160];
+    if (!target) {
+        if (sys_getcwd(cwdbuf, sizeof(cwdbuf)) < 0) strcpy(cwdbuf, "/");
+        target = cwdbuf;
+    }
+    int fd = (int)sys_open(target, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) {
+        struct stat st;
+        if (sys_stat(target, &st) == 0) {
+            if (longfmt) sh_ls_long(target, &st);
+            else printf("%s\n", target);
+            return;
+        }
+        printf("ls: %s: no such directory\n", target);
+        return;
+    }
+    char name[128];
+    long n;
+    while ((n = sys_getdents(fd, name, sizeof(name))) > 0) {
+        if (!longfmt) { printf("%s\n", name); continue; }
+        char full[384];
+        int tl = (int)strlen(target);
+        if (tl > 0 && target[tl - 1] == '/') snprintf(full, sizeof(full), "%s%s", target, name);
+        else snprintf(full, sizeof(full), "%s/%s", target, name);
+        struct stat st;
+        if (sys_stat(full, &st) == 0) sh_ls_long(name, &st);
+        else printf("%s\n", name);
+    }
+    sys_close(fd);
+}
+
+static void sh_rmdir(char** argv) {
+    if (!argv[1]) { printf("rmdir: usage: rmdir <dir>\n"); return; }
+    if (sys_unlink(argv[1]) < 0) printf("rmdir: %s: failed (not empty or missing)\n", argv[1]);
+}
+
+static char sh_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+static int sh_ci_contains(const char* hay, int hlen, const char* needle, int nlen, int icase) {
+    if (nlen == 0) return 1;
+    for (int i = 0; i + nlen <= hlen; i++) {
+        int j = 0;
+        for (; j < nlen; j++) {
+            char a = hay[i + j], b = needle[j];
+            if (icase) { a = sh_lower(a); b = sh_lower(b); }
+            if (a != b) break;
+        }
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
+static void sh_grep(char** argv) {
+    int icase = 0, num = 0, invert = 0;
+    int ai = 1;
+    while (argv[ai] && argv[ai][0] == '-' && argv[ai][1]) {
+        for (const char* p = argv[ai] + 1; *p; p++) {
+            if (*p == 'i') icase = 1;
+            else if (*p == 'n') num = 1;
+            else if (*p == 'v') invert = 1;
+        }
+        ai++;
+    }
+    const char* pat = argv[ai];
+    if (!pat) {
+        printf("grep: usage: grep [-i] [-n] [-v] <pattern> <file>...\n");
+        return;
+    }
+    int file_count = 0;
+    for (int k = ai + 1; argv[k]; k++) file_count++;
+    if (file_count == 0) {
+        printf("grep: no input files\n");
+        return;
+    }
+    int patlen = (int)strlen(pat);
+    static char buf[32768];
+    for (int k = ai + 1; argv[k]; k++) {
+        int fd = (int)sys_open(argv[k], O_RDONLY, 0);
+        if (fd < 0) { printf("grep: %s: no such file\n", argv[k]); continue; }
+        long total = 0;
+        while (total < (long)sizeof(buf) - 1) {
+            long n = sys_read(fd, buf + total, (unsigned long)(sizeof(buf) - 1 - (size_t)total));
+            if (n <= 0) break;
+            total += n;
+        }
+        sys_close(fd);
+        buf[total] = 0;
+        long pos = 0;
+        int lineno = 1;
+        while (pos < total) {
+            long ls = pos;
+            while (pos < total && buf[pos] != '\n') pos++;
+            long le = pos;
+            if (pos < total) pos++;
+            int match = sh_ci_contains(buf + ls, (int)(le - ls), pat, patlen, icase);
+            if (invert) match = !match;
+            if (match) {
+                if (file_count > 1) printf("%s:", argv[k]);
+                if (num) printf("%d:", lineno);
+                sys_write(1, buf + ls, (unsigned long)(le - ls));
+                putchar('\n');
+            }
+            lineno++;
+        }
+    }
+}
+
 static void run_builtin(char** argv, int* handled) {
     *handled = 1;
     if (!strcmp(argv[0], "exit")) {
@@ -233,17 +357,11 @@ static void run_builtin(char** argv, int* handled) {
         get_username((int)sys_getuid(), u, sizeof(u));
         printf("%s\n", u);
     } else if (!strcmp(argv[0], "ls")) {
-        char cwdbuf[128];
-        const char* d = argv[1];
-        if (!d) { if (sys_getcwd(cwdbuf, sizeof(cwdbuf)) < 0) cwdbuf[0] = 0; d = cwdbuf; }
-        int fd = (int)sys_open(d, O_RDONLY | O_DIRECTORY, 0);
-        if (fd < 0) { printf("ls: %s: no such directory\n", d); return; }
-        char name[128];
-        long n;
-        while ((n = sys_getdents(fd, name, sizeof(name))) > 0) {
-            printf("%s\n", name);
-        }
-        sys_close(fd);
+        sh_ls(argv);
+    } else if (!strcmp(argv[0], "rmdir")) {
+        sh_rmdir(argv);
+    } else if (!strcmp(argv[0], "grep")) {
+        sh_grep(argv);
     } else if (!strcmp(argv[0], "cat")) {
         if (!argv[1]) {
             /* Без аргумента читаем stdin (как в Linux). */
@@ -272,10 +390,12 @@ static void run_builtin(char** argv, int* handled) {
         while (argv[argc]) argc++;
         sshkey_cmd(argc, argv);
     } else if (!strcmp(argv[0], "help")) {
-        printf("builtins: cd pwd ls cat touch rm echo id whoami exit help\n");
+        printf("builtins: cd pwd ls [-l] cat touch rm rmdir grep echo id whoami exit help\n");
         printf("sshkey (root): sshkey add|list|remove <user> [base64-key]\n");
-        printf("kernel cmds: uname uptime ps ifconfig df\n");
-        printf("apps: hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop\n");
+        printf("kernel cmds: uname uptime ps ifconfig df mkdir cp mv ...\n");
+        printf("apps: hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano\n");
+        printf("nano: editor (nano <file>; ^O/^S save, ^X exit, arrows, Home/End)\n");
+        printf("grep: grep [-i] [-n] [-v] <pattern> <file>...\n");
         printf("ftop: resource monitor (ftop [N])\n");
         printf("all other kernel console commands also work\n");
         printf("(ping, traceroute, netstat, ports, date, version, find, ...)\n");
@@ -368,11 +488,11 @@ static void redraw(const char* prompt, const char* buf, int len, int pos) {
 }
 
 static const char* g_cmds[] = {
-    "cd", "pwd", "ls", "cat", "touch", "rm", "echo", "id", "exit", "help",
+    "cd", "pwd", "ls", "cat", "touch", "rm", "rmdir", "grep", "echo", "id", "exit", "help",
     "uname", "uptime", "ps", "ifconfig", "df", "ping", "traceroute", "netstat",
     "ports", "date", "version", "whoami", "users", "groups", "find", "log",
     "arp", "route", "httpget", "dhcp", "dns",
-    "hello", "demo3", "argtest", "ptytest", "launcher", "httpd", "sh", "ksshd", "sshd", "ftop",
+    "hello", "demo3", "argtest", "ptytest", "launcher", "httpd", "sh", "ksshd", "sshd", "ftop", "nano",
     "sshkey",
     0
 };

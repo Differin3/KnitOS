@@ -152,6 +152,26 @@ sshkey remove demo AAAAC3NzaC1lZDI1NTE5AAAAI...
 дублей. Не-root пользователи получают `sshkey: permission denied`.
 В консольной оболочке ядра команды `sshkey` нет — там используйте `write`.
 
+## Инструменты пользовательской оболочки
+
+В `/tmp/sh.elf` (в том числе в SSH-сессии) доступны встроенные команды:
+
+- `ls [-l] [path]` — краткий список или `name  mode=... size=... <file|dir>`;
+- `grep [-i] [-n] [-v] <шаблон> <файл>...` — построчный поиск подстроки
+  (флаги: игнорировать регистр, номера строк, инвертировать; при нескольких
+  файлах выводится `файл:`);
+- `rmdir <dir>` — удалить пустой каталог;
+- `cat`, `touch`, `rm`, `cd`, `pwd`, `echo`, `id`, `whoami`, `sshkey`, `help`;
+- `nano <file>` — полноэкранный редактор (`user/nano.c`, `/tmp/nano.elf`):
+  печать текста, Enter, Backspace/Delete, стрелки, Home/End (`^A`/`^E`),
+  `^O`/`^S` — сохранить, `^X` — выход (если есть изменения, спросит
+  `Save modified buffer? (y/n)`), `^C` — отмена ввода. Работает в raw-PTY
+  (SSH или пользовательская оболочка), файл создаётся с правами `0644`.
+  Без аргумента имя — `untitled.txt`. Размер буфера — 32 КБ.
+- Остальные команды, которых нет среди builtin (в том числе `mkdir`, `cp`,
+  `mv`, `chmod`, `find`, `ps`, `df`, `ping`, `date`), выполняются через
+  `SYS_KCMD` в консольной оболочке ядра с uid вызывающего.
+
 ## SFTP и SCP
 
 Сервер поддерживает subsystem `sftp`: при запросе `subsystem "sftp"` вместо PTY
@@ -235,6 +255,9 @@ ssh -i knit-key -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
 - `sshkey add|list|remove` и запрет для не-root;
 - SFTP/SCP: `put`/`get`/`ls -l`/`mkdir`/`rename`/`rm`/`rmdir` и 64-КБ
   передача через `sftp` и `scp` (SFTP-режим) с побайтовой сверкой;
+- инструменты user-shell: `ls -l`, `grep`/`grep -n -i`/`grep -v`, `rmdir`,
+  отсутствие лишней строки usage у `date`, интерактивный `nano` (вставка
+  текста, `^O`, `^X`) с проверкой сохранённого файла через `sftp get`;
 - лимит попыток аутентификации;
 - параллельные сессии: две интерактивные + одна `exec` одновременно;
 - сохранение интерактивной сессии после 70 секунд простоя;
@@ -293,6 +316,11 @@ tests/ssh-smoke.sh --skip-build # использовать уже собранн
   `user/sftp-server.c` собирается в `/tmp/sftp-server.elf` и вшит в
   `boot/user_demo.asm`; sshd запускает его для `subsystem "sftp"` через
   pipe-сессию (`run_pipe_session`, без PTY).
+- **Инструменты user-shell**: добавлен `user/nano.c` (вшит как
+  `/tmp/nano.elf`, raw-PTY + ANSI, 32-КБ буфер); в `user/sh.c` добавлены
+  `ls -l`, `grep`, `rmdir`, обновлён help/автодополнение. В консольной
+  команде `date` убрана ошибочно печатавшаяся строка
+  `Usage: setdate ...`.
 
 ## Развёртывание на Proxmox (пример для VM с QEMU)
 

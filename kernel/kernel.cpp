@@ -489,6 +489,7 @@ static void boot_populate_user_bins(void) {
     extern char user_ftop_start[], user_ftop_end[];
     extern char user_sectest_start[], user_sectest_end[];
     extern char user_sftp_server_start[], user_sftp_server_end[];
+    extern char user_nano_start[], user_nano_end[];
     static const struct {
         const char* path;
         char* start;
@@ -507,6 +508,7 @@ static void boot_populate_user_bins(void) {
         { "/tmp/ftop.elf",      user_ftop_start,    user_ftop_end },
         { "/tmp/sectest.elf",   user_sectest_start, user_sectest_end },
         { "/tmp/sftp-server.elf", user_sftp_server_start, user_sftp_server_end },
+        { "/tmp/nano.elf",      user_nano_start,    user_nano_end },
     };
     for (unsigned i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
         size_t sz = (size_t)(bins[i].end - bins[i].start);
@@ -2479,7 +2481,6 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             } else {
                 terminal_writestring("RTC time unavailable");
             }
-            terminal_writestring("\nUsage: setdate YYYY-MM-DD | settime HH:MM:SS");
             flush_line(); return;
         }
         /* Установка даты/времени RTC (CMOS). */
