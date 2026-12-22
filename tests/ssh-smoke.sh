@@ -7,6 +7,8 @@
 #   * legacy FNV-1a shadow entry is accepted once and rehashed to PBKDF2,
 #   * publickey auth (ssh-ed25519) for demo and root, foreign key rejected,
 #   * `sshkey add|list|remove` management and its root-only rule,
+#   * SFTP subsystem: sftp put/get/ls/mkdir/rename/rm/rmdir and scp
+#     upload/download of a 64 KiB file (OpenSSH SFTP mode),
 #   * the auth attempt limit,
 #   * parallel sessions (two interactive + one exec at once),
 #   * an interactive session survives > 60 s of idling,
@@ -15,7 +17,8 @@
 #   * /etc/ssh/sshd.conf: Port, PasswordAuthentication no, PermitRootLogin no,
 #     MaxSessions 1 and Banner, applied via `systemctl restart sshd`.
 #
-# Requirements: qemu-system-i386, python3, ssh, ssh-keygen.
+# Requirements: qemu-system-i386, python3, OpenSSH client (ssh, sftp, scp,
+# ssh-keygen).
 #   tests/ssh-smoke.sh              # build + run
 #   tests/ssh-smoke.sh --skip-build # ISO already built (user/sh.elf must match)
 # Serial log: logs/ssh-smoke-serial.log.
@@ -72,6 +75,12 @@ sh_elf_size = os.path.getsize(os.path.join(root, "user", "sh.elf"))
 with open(os.path.join(root, "user", "sh.elf"), "rb") as f:
     sh_elf = f.read()
 sh_elf_out_len = len(sh_elf) + sh_elf.count(b"\n")
+sftp_local = os.path.join(TMP, "sftp-in.bin")
+sftp_get = os.path.join(TMP, "sftp-out.bin")
+scp_get = os.path.join(TMP, "scp-out.bin")
+sftp_data = bytes(((i * 37 + 11) & 0xFF) for i in range(65536))
+with open(sftp_local, "wb") as f:
+    f.write(sftp_data)
 
 askpass_demo = os.path.join(TMP, "askpass-demo.sh")
 askpass_wrong = os.path.join(TMP, "askpass-wrong.sh")
@@ -216,6 +225,19 @@ def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90, port=None):
                          stderr=subprocess.PIPE, env=ssh_env(askpass))
     try:
         out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
+        return 124, out, err
+    return p.returncode, out, err
+
+
+def run_client(args, stdin_data=None, timeout=180):
+    p = subprocess.Popen(args,
+                         stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = p.communicate(input=stdin_data, timeout=timeout)
     except subprocess.TimeoutExpired:
         p.kill()
         out, err = p.communicate()
@@ -378,6 +400,38 @@ def main():
           "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
     rc, out, err = run_ssh("demo", "id", extra=key2_opts)
     check("removed key no longer logs in", rc != 0, "rc=%d" % rc)
+
+    # ---- sftp / scp (SFTP subsystem) ----
+    print("== sftp / scp (64 KiB transfer + remote file operations)")
+    tool_opts = ["-P", str(PORT), "-i", key_path, "-o", "IdentitiesOnly=yes",
+                 "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                 "-o", "BatchMode=yes", "-o", "LogLevel=ERROR"]
+    batch = (
+        "put %s /home/demo/sftp_put.bin\n"
+        "ls -l /home/demo\n"
+        "get /home/demo/sftp_put.bin %s\n"
+        "mkdir /home/demo/sftp_dir\n"
+        "rename /home/demo/sftp_put.bin /home/demo/sftp_renamed.bin\n"
+        "ls /home/demo\n"
+        "rm /home/demo/sftp_renamed.bin\n"
+        "rmdir /home/demo/sftp_dir\n"
+    ) % (sftp_local, sftp_get)
+    rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                              batch.encode(), timeout=240)
+    got_ok = os.path.exists(sftp_get) and open(sftp_get, "rb").read() == sftp_data
+    check("sftp put/ls/get/mkdir/rename/rm/rmdir", rc == 0 and got_ok and b"sftp_put.bin" in out,
+          "rc=%d got_ok=%s out=%r err=%r" % (rc, got_ok, out[-300:], err[-300:]))
+    rc, out, err = run_client(["scp"] + tool_opts + [sftp_local, "demo@127.0.0.1:/home/demo/scp_put.bin"],
+                              timeout=240)
+    check("scp upload (SFTP mode)", rc == 0, "rc=%d out=%r err=%r" % (rc, out[-200:], err[-300:]))
+    rc, out, err = run_client(["scp"] + tool_opts + ["demo@127.0.0.1:/home/demo/scp_put.bin", scp_get],
+                              timeout=240)
+    got_ok = os.path.exists(scp_get) and open(scp_get, "rb").read() == sftp_data
+    check("scp download (SFTP mode)", rc == 0 and got_ok,
+          "rc=%d got_ok=%s err=%r" % (rc, got_ok, err[-300:]))
+    rc, out, err = run_ssh("demo", "rm /home/demo/scp_put.bin", extra=KEY_OPTS)
+    check("cleanup scp file", rc == 0, "rc=%d err=%r" % (rc, err[-200:]))
+    time.sleep(1.0)
 
     # ---- auth attempt limit ----
     print("== auth attempt limit (6 failures -> disconnect)")

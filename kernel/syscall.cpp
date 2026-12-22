@@ -826,8 +826,17 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             char path[256];
             if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
                 return -1;
-            if (caller_cs == USER_CS && task_getuid() != 0) return -1;
+            /* Права проверяет ФС (запись в родительский каталог); для /tmp
+               (ramfs) ограничений нет. */
             return vfs_mkdir(path);
+        }
+        case SYS_RENAME: {
+            char a[256], b[256];
+            if (user_str_copy(a, sizeof(a), (const char*)args->arg1, caller_cs, usermax) != 0)
+                return -1;
+            if (user_str_copy(b, sizeof(b), (const char*)args->arg2, caller_cs, usermax) != 0)
+                return -1;
+            return vfs_rename(a, b);
         }
         case SYS_REAP:
             return task_reap_child();

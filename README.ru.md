@@ -69,7 +69,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - DHCP-клиент, DNS-резолвер
 - Sockets API + TCP/UDP echo-серверы
 - HTTP/1.1 сервер (`/www`, Keep-Alive) и клиент
-- SSHv2-сервер `sshd` на `:22` — curve25519-sha256 + strict KEX, Ed25519-ключ хоста, chacha20-poly1305, пароль (PBKDF2) и открытый ключ `ssh-ed25519`, параллельные сессии (fork на соединение, `MaxSessions`), `/etc/ssh/sshd.conf`, управление ключами `sshkey`
+- SSHv2-сервер `sshd` на `:22` — curve25519-sha256 + strict KEX, Ed25519-ключ хоста, chacha20-poly1305, пароль (PBKDF2) и открытый ключ `ssh-ed25519`, параллельные сессии (fork на соединение, `MaxSessions`), `/etc/ssh/sshd.conf`, управление ключами `sshkey`, подсистема SFTP (`sftp` / `scp` в режиме SFTP)
 - `ping`, `traceroute`, `tcpdump`, `ifconfig`
 
 **Пользователи, безопасность и оболочка**
@@ -270,9 +270,11 @@ tests/ci-smoke.sh --skip-build # использовать уже собранн�
 сетью и проверяет SSHv2-сервер хост-клиентом OpenSSH: вход по паролю и по
 открытому ключу, миграцию legacy FNV→PBKDF2, управление ключами `sshkey`,
 отказ неверным паролям/ключам, лимит попыток аутентификации, параллельные
-сессии, интерактивную сессию после 70 с простоя, целостность вывода ~20 КБ,
+сессии, 64-КБ передачи `sftp`/`scp` и удалённые файловые операции,
+интерактивную сессию после 70 с простоя, целостность вывода ~20 КБ,
 сохранение ключа хоста после перезагрузки и опции `sshd.conf` (порт, баннер,
-отключение пароля/root, `MaxSessions`) (нужны `ssh` и `ssh-keygen`):
+отключение пароля/root, `MaxSessions`) (нужен OpenSSH client: `ssh`, `sftp`,
+`scp`, `ssh-keygen`):
 
 ```bash
 tests/ssh-smoke.sh              # сборка + прогон

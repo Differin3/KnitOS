@@ -196,6 +196,11 @@ user/sshd.elf: user/sshd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
 		-o user/sshd.elf user/crt0.o user/sshd.o $(USER_LIB_OBJ)
 
+user/sftp-server.elf: user/sftp-server.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
+	$(CC) $(USER_CFLAGS) -c -o user/sftp-server.o user/sftp-server.c
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+		-o user/sftp-server.elf user/crt0.o user/sftp-server.o $(USER_LIB_OBJ)
+
 user/ftop.elf: user/ftop.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/ftop.o user/ftop.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
@@ -211,7 +216,7 @@ user/launcher.elf: $(USER_LAUNCHER_SRC) user/syscall.h user/link.ld
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/launcher.o $(USER_LAUNCHER_SRC)
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 -o user/launcher.elf user/launcher.o
 
-boot/user_demo.o: $(USER_DEMO_SRC) user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf user/argtest.elf user/ptytest.elf user/httpd.elf user/sh.elf user/ksshd.elf user/sshd.elf user/ftop.elf user/sectest.elf
+boot/user_demo.o: $(USER_DEMO_SRC) user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf user/argtest.elf user/ptytest.elf user/httpd.elf user/sh.elf user/ksshd.elf user/sshd.elf user/ftop.elf user/sectest.elf user/sftp-server.elf
 	$(ASM) $(ASMFLAGS) -i . -o boot/user_demo.o $(USER_DEMO_SRC)
 
 kernel/elf.o: $(ELF_SRC) kernel/elf.h kernel/serial_log.h

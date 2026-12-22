@@ -85,3 +85,22 @@ Sprint 5: финальная очистка и верификация release ca
 - Тесты: `ssh-smoke` расширен (миграция FNV, `sshkey`, 3 параллельные
   сессии, конфиг/перезапуск, `MaxSessions 1`); `ci-smoke` и `ssh-smoke` —
   PASS. Обновлены `docs/SSH.md`, `SYSCALL_API.md`, README.
+
+## SFTP/SCP (2026-12-23)
+
+- `sshd`: запрос `subsystem "sftp"` порождает `/tmp/sftp-server.elf` через
+  pipe-сессию (`run_pipe_session`, без PTY), relay гоняет CHANNEL_DATA ↔
+  stdin/stdout; рабочая директория — домашний каталог пользователя (из
+  `/etc/passwd`), uid/gid сбрасываются до пользователя.
+- `user/sftp-server.c`: SFTP v3 — INIT/VERSION, REALPATH, STAT/LSTAT/FSTAT,
+  OPENDIR/READDIR, OPEN/READ/WRITE, CLOSE, MKDIR/RMDIR/REMOVE/RENAME,
+  SETSTAT/FSETSTAT (chmod). 64-КБ `sftp put/get` и `scp` (SFTP-режим)
+  проверяются побайтово. Не поддерживаются symlink/readlink, hardlink,
+  xattr, `statvfs`/EXTENDED и `scp -O`.
+- Ядро: `SYS_RENAME (58)`; `SYS_MKDIR` теперь проверяет права через ФС, а не
+  только root (demo может создавать файлы в `/home/demo`). `sftp-server.elf`
+  вшит в `boot/user_demo.asm` и `/tmp`.
+- Тесты: `ssh-smoke` — PASS (включая sftp/scp), `ci-smoke` — PASS.
+- Ограничение: `.user`-секция и BSS ядра растут (sftp-server ~21 КБ);
+  до границы `ELF_USER_VA_MIN=8 МиБ` остаётся ~110 КБ — при следующем
+  добавлении user-бинарников стоит вынести их из ядра/уменьшить BSS.

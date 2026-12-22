@@ -69,6 +69,7 @@ typedef long ssize_t;
 #define SYS_MKDIR       55
 #define SYS_REAP        56
 #define SYS_CHILD_COUNT 57
+#define SYS_RENAME      58
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -140,6 +141,14 @@ struct kcrypto_req {
 #define O_APPEND  0x0400
 #define O_EXCL    0x0800
 #define O_DIRECTORY 0x1000
+
+/* Бит флагов struct stat.flags (совпадают с kernel/fs.h). */
+#define FS_FLAG_DIRECTORY 0x02
+#define FS_FLAG_SYMLINK   0x04
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
 
 #define AF_INET   2
 #define SOCK_STREAM 1
@@ -219,6 +228,13 @@ static inline long sys_dup2(long oldfd, long newfd) {
 }
 static inline long sys_unlink(const char* path) {
     return syscall2(SYS_UNLINK, (uint32_t)(unsigned long)path);
+}
+static inline long sys_rename(const char* oldpath, const char* newpath) {
+    return syscall3(SYS_RENAME, (uint32_t)(unsigned long)oldpath,
+                    (uint32_t)(unsigned long)newpath);
+}
+static inline long sys_chmod(const char* path, unsigned int mode) {
+    return syscall3(SYS_CHMOD, (uint32_t)(unsigned long)path, (uint32_t)mode);
 }
 static inline long sys_fsync(long fd) { return syscall2(SYS_FSYNC, (uint32_t)fd); }
 

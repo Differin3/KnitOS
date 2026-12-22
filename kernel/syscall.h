@@ -66,6 +66,7 @@
 #define SYS_MKDIR       55   /* mkdir(path), только root из ring3 */
 #define SYS_REAP        56   /* неблокирующий waitpid: pid ребёнка или 0 */
 #define SYS_CHILD_COUNT 57   /* число живых (не-zombie) детей задачи */
+#define SYS_RENAME      58   /* rename(oldpath, newpath) */
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {

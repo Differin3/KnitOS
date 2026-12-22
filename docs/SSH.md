@@ -152,6 +152,40 @@ sshkey remove demo AAAAC3NzaC1lZDI1NTE5AAAAI...
 дублей. Не-root пользователи получают `sshkey: permission denied`.
 В консольной оболочке ядра команды `sshkey` нет — там используйте `write`.
 
+## SFTP и SCP
+
+Сервер поддерживает subsystem `sftp`: при запросе `subsystem "sftp"` вместо PTY
+запускается `/tmp/sftp-server.elf`, stdin/stdout которого подключены к
+SSH-каналу через pipe (бинарно-безопасно, без CRLF-преобразований PTY).
+Работают современные `sftp` и `scp` OpenSSH (scp 9+ использует SFTP-режим).
+
+```
+sftp -P 22 demo@<ip>
+sftp> put local.bin /home/demo/local.bin
+sftp> get /home/demo/local.bin local2.bin
+sftp> ls -l /home/demo
+sftp> mkdir /home/demo/dir
+sftp> rename /home/demo/local.bin /home/demo/other.bin
+sftp> rm /home/demo/other.bin
+sftp> rmdir /home/demo/dir
+
+scp -P 22 local.bin demo@<ip>:/home/demo/
+scp -P 22 demo@<ip>:/home/demo/local.bin ./local2.bin
+```
+
+Реализовано: `INIT/VERSION`, `REALPATH`, `STAT/LSTAT/FSTAT`,
+`OPENDIR/READDIR`, `OPEN/READ/WRITE`, `CLOSE`, `MKDIR/RMDIR/REMOVE/RENAME`,
+`SETSTAT/FSETSTAT` (смена прав `chmod`). Права проверяет ФС: пользователь
+может писать только в свои каталоги/файлы; `root` — везде. Файлы создаются с
+`0644` (или с правами из атрибутов OPEN). Большие передачи идут пакетами
+~32 КБ; проверено на 64 КБ.
+
+Не поддерживается: `SYMLINK/READLINK`, жёсткие ссылки, extended-атрибуты,
+изменение размера существующего файла через `SETSTAT` (атрибут size
+игнорируется), `statvfs`/`df` и прочие `EXTENDED`-расширения (возвращается
+`SSH_FX_OP_UNSUPPORTED`), legacy-режим `scp -O` (он вызывает `exec scp -t/-f`,
+а такого бинарника в госте нет).
+
 ### Ограничения
 
 - Одновременно обслуживается до `MaxSessions` соединений (по умолчанию 4,
@@ -167,8 +201,9 @@ sshkey remove demo AAAAC3NzaC1lZDI1NTE5AAAAI...
 - Поддерживаются `session`-каналы с `pty-req`, `shell`, `exec` (через
   `/tmp/sh.elf`), `env`, `window-change`, `signal`; `exec` запускает
   `sh -c "<команда>"`.
-- Нет проброса портов, SFTP, `ssh-agent`, RSA/ECDSA-ключей, смены ключей
-  (rekey) и смены пароля через SSH.
+- Нет проброса портов, `ssh-agent`, RSA/ECDSA-ключей, смены ключей
+  (rekey) и смены пароля через SSH. SFTP есть (см. выше), но без
+  `scp -O` и расширений `EXTENDED`.
 - Максимальный размер канала, который сервер объявляет клиенту, — 32768 байт
   (минимум по RFC 4254); начальное окно канала — 1 ГиБ, поэтому долгие
   сессии с большим вводом не упираются в переполнение окна.
@@ -198,6 +233,8 @@ ssh -i knit-key -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
   (проверяется формат `/etc/shadow` и повторный вход);
 - `publickey` для `demo` и `root`, отказ чужому ключу;
 - `sshkey add|list|remove` и запрет для не-root;
+- SFTP/SCP: `put`/`get`/`ls -l`/`mkdir`/`rename`/`rm`/`rmdir` и 64-КБ
+  передача через `sftp` и `scp` (SFTP-режим) с побайтовой сверкой;
 - лимит попыток аутентификации;
 - параллельные сессии: две интерактивные + одна `exec` одновременно;
 - сохранение интерактивной сессии после 70 секунд простоя;
@@ -211,8 +248,9 @@ tests/ssh-smoke.sh              # сборка + прогон
 tests/ssh-smoke.sh --skip-build # использовать уже собранный myos.iso
 ```
 
-Требования: `qemu-system-i386`, `python3`, `ssh`, `ssh-keygen`. Лог
-последовательной консоли: `logs/ssh-smoke-serial.log`.
+Требования: `qemu-system-i386`, `python3`, `ssh`, `sftp`, `scp`, `ssh-keygen`
+(пакет OpenSSH client). Лог последовательной консоли:
+`logs/ssh-smoke-serial.log`.
 
 ## Что пришлось исправить в ядре для надёжного SSH
 
@@ -249,6 +287,12 @@ tests/ssh-smoke.sh --skip-build # использовать уже собранн
 - **Консольный `write`**: последовательность `\n` в аргументе теперь
   превращается в перевод строки — удобно создавать `sshd.conf` и другие
   многострочные файлы.
+- **SFTP/SCP**: добавлен `SYS_RENAME (58)`; `SYS_MKDIR` больше не требует
+  root из ring3 — запись в родительский каталог проверяет ФС (поэтому
+  `demo` может создавать файлы/каталоги в `/home/demo`, но не в `/`).
+  `user/sftp-server.c` собирается в `/tmp/sftp-server.elf` и вшит в
+  `boot/user_demo.asm`; sshd запускает его для `subsystem "sftp"` через
+  pipe-сессию (`run_pipe_session`, без PTY).
 
 ## Развёртывание на Proxmox (пример для VM с QEMU)
 

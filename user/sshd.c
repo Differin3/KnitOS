@@ -266,6 +266,7 @@ static uint8_t g_pending[SSH_KEXINIT_MAX];
 static uint32_t g_pending_len;
 static int g_has_pending;
 static char g_user[64];
+static char g_home[160];
 static uint16_t g_shell_uid;
 static uint16_t g_shell_gid;
 static int g_strict_kex;
@@ -875,6 +876,12 @@ static int do_userauth(void) {
         }
 
         if (ok) {
+            if (have_user && home[0]) {
+                strncpy(g_home, home, sizeof(g_home) - 1);
+                g_home[sizeof(g_home) - 1] = 0;
+            } else {
+                strcpy(g_home, "/");
+            }
             uint8_t succ[1] = { MSG_USERAUTH_SUCCESS };
             if (ssh_send(succ, 1) < 0) return -1;
             break;
@@ -934,7 +941,7 @@ static int run_session(const char* initial_cmd) {
             sys_setgid(g_shell_gid);
             sys_setuid(g_shell_uid);
         }
-        sys_chdir(g_shell_uid == 0 ? "/root" : "/");
+        sys_chdir(g_home[0] ? g_home : "/");
         char* av[4];
         av[0] = (char*)"/tmp/sh.elf";
         if (initial_cmd) {
@@ -1039,6 +1046,129 @@ static int run_session(const char* initial_cmd) {
 static int start_shell(void) { return run_session(0); }
 static int start_exec(const char* cmd) { return run_session(cmd); }
 
+/* ---------------- subsystem session (pipes, no PTY) ---------------- */
+/* stdin/stdout дочернего процесса (sftp-server) подключены к pipe; relay
+   перекачивает CHANNEL_DATA -> stdin, родитель читает stdout -> CHANNEL_DATA. */
+static int run_pipe_session(const char* prog) {
+    int pin[2], pout[2];
+    if (sys_pipe(pin) < 0) return -1;
+    if (sys_pipe(pout) < 0) { sys_close(pin[0]); sys_close(pin[1]); return -1; }
+    long child = sys_fork();
+    if (child < 0) {
+        sys_close(pin[0]); sys_close(pin[1]);
+        sys_close(pout[0]); sys_close(pout[1]);
+        return -1;
+    }
+    if (child == 0) {
+        sys_dup2(pin[0], 0);
+        sys_dup2(pout[1], 1);
+        sys_dup2(pout[1], 2);
+        if (pin[0] > 2) sys_close(pin[0]);
+        if (pin[1] > 2) sys_close(pin[1]);
+        if (pout[0] > 2) sys_close(pout[0]);
+        if (pout[1] > 2) sys_close(pout[1]);
+        if (g_fd > 2) sys_close(g_fd);
+        if (g_shell_uid != 0) {
+            sys_setgid(g_shell_gid);
+            sys_setuid(g_shell_uid);
+        }
+        sys_chdir(g_home[0] ? g_home : "/");
+        char* av[2];
+        av[0] = (char*)prog;
+        av[1] = 0;
+        sys_execve(prog, av, 0);
+        sys_exit(127);
+    }
+    sys_close(pin[0]);
+    sys_close(pout[1]);
+    g_idle_chunks = -1;
+
+    long relay = sys_fork();
+    if (relay == 0) {
+        if (pout[0] > 2) sys_close(pout[0]);
+        static uint8_t rpkt[SSH_MAX_PKT];
+        uint32_t rlen;
+        int in_open = 1;
+        for (;;) {
+            if (ssh_recv(rpkt, sizeof(rpkt), &rlen) < 0) break;
+            uint8_t t = rpkt[0];
+            struct br r; r.p = rpkt; r.len = rlen; r.pos = 1;
+            if (t == MSG_CHANNEL_DATA) {
+                br_u32(&r);
+                uint32_t dn;
+                const uint8_t* d = br_string(&r, &dn);
+                if (in_open && dn) {
+                    uint32_t off = 0;
+                    while (off < dn) {
+                        long w = sys_write(pin[1], d + off, dn - off);
+                        if (w <= 0) { in_open = 0; break; }
+                        off += (uint32_t)w;
+                    }
+                }
+            } else if (t == MSG_CHANNEL_EOF) {
+                if (in_open) { sys_close(pin[1]); in_open = 0; }
+            } else if (t == MSG_CHANNEL_CLOSE || t == MSG_DISCONNECT) {
+                break;
+            } else if (t == MSG_GLOBAL_REQUEST) {
+                /* ignore */
+            } else if (t == MSG_CHANNEL_WINDOW_ADJUST || t == MSG_IGNORE ||
+                       t == MSG_DEBUG || t == MSG_UNIMPLEMENTED) {
+                continue;
+            }
+        }
+        if (in_open) sys_close(pin[1]);
+        sys_kill((int)child, 0);
+        sys_exit(0);
+    }
+    if (relay < 0) {
+        sys_close(pin[1]);
+        sys_close(pout[0]);
+        sys_kill((int)child, 0);
+        int st;
+        sys_waitpid((int)child, &st);
+        return -1;
+    }
+    sys_close(pin[1]);
+    int send_failed = 0;
+    for (;;) {
+        char data[1024];
+        uint32_t lim = sizeof(data);
+        if (g_maxpkt > 16 && g_maxpkt - 16 < lim) lim = g_maxpkt - 16;
+        if (lim == 0) lim = sizeof(data);
+        long r = sys_read(pout[0], data, lim);
+        if (r <= 0) break;
+        uint8_t p[1100]; struct buf b; b.p = p; b.len = 0; b.cap = sizeof(p);
+        bw_u8(&b, MSG_CHANNEL_DATA);
+        bw_u32(&b, g_chan);
+        bw_str(&b, data, (uint32_t)r);
+        if (ssh_send(p, b.len) < 0) { send_failed = 1; break; }
+    }
+    {
+        uint8_t es[64]; struct buf xb; xb.p = es; xb.len = 0; xb.cap = sizeof(es);
+        bw_u8(&xb, MSG_CHANNEL_REQUEST);
+        bw_u32(&xb, g_chan);
+        bw_str(&xb, "exit-status", 11);
+        bw_u8(&xb, 0);
+        bw_u32(&xb, 0);
+        ssh_send(es, xb.len);
+    }
+    {
+        uint8_t e[5]; struct buf eb; eb.p = e; eb.len = 0; eb.cap = sizeof(e);
+        bw_u8(&eb, MSG_CHANNEL_EOF); bw_u32(&eb, g_chan); ssh_send(e, eb.len);
+        struct buf cb; cb.p = e; cb.len = 0; cb.cap = sizeof(e);
+        bw_u8(&cb, MSG_CHANNEL_CLOSE); bw_u32(&cb, g_chan); ssh_send(e, cb.len);
+    }
+    if (send_failed) sys_kill((int)relay, 0);
+    int st;
+    sys_waitpid((int)relay, &st);
+    sys_close(pout[0]);
+    sys_kill((int)child, 0);
+    sys_waitpid((int)child, &st);
+    return 0;
+}
+
+static int start_sftp(void) { return run_pipe_session("/tmp/sftp-server.elf"); }
+
 static int do_connection(void) {
     static uint8_t pkt[SSH_MAX_PKT];
     uint32_t plen;
@@ -1082,7 +1212,7 @@ static int do_connection(void) {
     if (ssh_send(p, b.len) < 0) return -1;
 
     int got_shell = 0;
-    int mode = 1; /* 1 = interactive shell, 2 = exec */
+    int mode = 1; /* 1 = interactive shell, 2 = exec, 3 = sftp subsystem */
     static char exec_cmd[1024];
     while (!got_shell) {
         if (ssh_recv(pkt, sizeof(pkt), &plen) < 0) return -1;
@@ -1115,6 +1245,12 @@ static int do_connection(void) {
                     memcpy(exec_cmd, cmd, cn); exec_cmd[cn] = 0;
                     okreq = 1; mode = 2; got_shell = 1;
                 }
+            } else if (eq_token(req, rn, "subsystem")) {
+                uint32_t sn;
+                const uint8_t* sub = br_string(&r, &sn);
+                if (eq_token(sub, sn, "sftp")) {
+                    okreq = 1; mode = 3; got_shell = 1;
+                }
             } else if (eq_token(req, rn, "env") ||
                        eq_token(req, rn, "window-change") ||
                        eq_token(req, rn, "signal")) {
@@ -1131,6 +1267,7 @@ static int do_connection(void) {
         }
     }
     if (mode == 2) return start_exec(exec_cmd);
+    if (mode == 3) return start_sftp();
     return start_shell();
 }
 
@@ -1173,6 +1310,8 @@ static void serve(int c) {
     g_strict_kex = 0;
     g_idle_chunks = SSH_IDLE_CHUNKS;
     g_user[0] = 0;
+    g_home[0] = '/';
+    g_home[1] = 0;
     g_shell_uid = 1000;
     g_shell_gid = 1000;
 

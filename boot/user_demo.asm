@@ -37,6 +37,9 @@ global user_ftop_size
 global user_sectest_start
 global user_sectest_end
 global user_sectest_size
+global user_sftp_server_start
+global user_sftp_server_end
+global user_sftp_server_size
 
 user_demo_start:
     incbin "user/hello.elf"
@@ -109,3 +112,9 @@ user_sectest_start:
 user_sectest_end:
 user_sectest_size:
     dd user_sectest_end - user_sectest_start
+
+user_sftp_server_start:
+    incbin "user/sftp-server.elf"
+user_sftp_server_end:
+user_sftp_server_size:
+    dd user_sftp_server_end - user_sftp_server_start
