@@ -40,6 +40,10 @@ void paging_free_pde_frame(uint32_t cr3, uint32_t pde_index);
 void paging_unmap_pde(uint32_t cr3, uint32_t pde_index);
 int paging_pde_present(uint32_t cr3, uint32_t pde_index);
 
+/* Задать объём RAM (из Multiboot2), чтобы расширить identity-отображение
+   и пул fork-кадров. Вызывать до paging_init(). */
+void paging_set_memory_limit(uint32_t total_bytes);
+
 /* Статистика памяти для мониторинга ресурсов (любой указатель может быть NULL). */
 void paging_get_stats(uint32_t* asdir_used, uint32_t* asdir_max,
                       uint32_t* frames_used, uint32_t* frames_total,

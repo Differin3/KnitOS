@@ -11,6 +11,9 @@
 
 #define PAGE_DIR_ENTRIES 1024
 #define IDENTITY_MB      128
+/* Сколько ОЗУ реально отображать identity и отдавать под fork-кадры.
+   Уточняется из Multiboot2 basic-memory тега до paging_init(). */
+static uint32_t g_identity_bytes = IDENTITY_MB * 1024u * 1024u;
 #define FAULT_PDE        15   /* 60MB — left unmapped until #PF */
 
 static uint32_t g_page_dir[PAGE_DIR_ENTRIES] __attribute__((aligned(4096)));
@@ -19,7 +22,7 @@ static int g_paging_on = 0;
 static volatile uint32_t g_pf_count = 0;
 static volatile uint32_t g_ring3_flag = 0;
 
-#define PAGING_ASDIR_MAX 16
+#define PAGING_ASDIR_MAX 24
 static uint32_t g_asdirs[PAGING_ASDIR_MAX][PAGE_DIR_ENTRIES] __attribute__((aligned(4096)));
 static uint8_t g_asdir_used[PAGING_ASDIR_MAX];
 
@@ -28,7 +31,7 @@ static uint32_t g_ring3_cont_eip = 0;
 
 static void paging_fill_identity(uint32_t* dir, int skip_fault_pde) {
     for (int i = 0; i < PAGE_DIR_ENTRIES; i++) dir[i] = 0;
-    for (int i = 0; i < (IDENTITY_MB / 4); i++) {
+    for (uint32_t i = 0; i < (g_identity_bytes / 0x400000u); i++) {
         if (skip_fault_pde && i == FAULT_PDE) continue;
         uint32_t addr = (uint32_t)i * 0x400000u;
         dir[i] = addr | PDE_PRESENT | PDE_RW | PDE_PSE | PDE_USER;
@@ -189,7 +192,7 @@ void paging_clear_user_pde(uint32_t cr3, uint32_t pde_index) {
 
 static void paging_fill_supervisor(uint32_t* dir) {
     for (int i = 0; i < PAGE_DIR_ENTRIES; i++) dir[i] = 0;
-    for (int i = 0; i < (IDENTITY_MB / 4); i++) {
+    for (uint32_t i = 0; i < (g_identity_bytes / 0x400000u); i++) {
         uint32_t addr = (uint32_t)i * 0x400000u;
         /* Без PDE_USER: ring3 не может читать/писать ядро, VGA и буферы. */
         dir[i] = addr | PDE_PRESENT | PDE_RW | PDE_PSE;
@@ -204,7 +207,7 @@ uint32_t paging_create_identity_dir(void) {
         /* Пользовательский каталог: все страницы supervisor. Только сегменты
            конкретной программы и её стек помечаются PDE_USER отдельно. */
         paging_fill_supervisor(g_asdirs[i]);
-        for (int p = (IDENTITY_MB / 4); p < PAGE_DIR_ENTRIES; p++) {
+        for (uint32_t p = (g_identity_bytes / 0x400000u); p < PAGE_DIR_ENTRIES; p++) {
             g_asdirs[i][p] = g_page_dir[p] & ~(uint32_t)PDE_USER;
         }
         return (uint32_t)&g_asdirs[i][0];
@@ -222,33 +225,54 @@ uint32_t paging_clone_dir(uint32_t src_cr3) {
     return dst_cr3;
 }
 
-/* Пул физических 4MB-кадров для deep-copy fork: [80MB, 128MB). */
+/* Пул физических 4MB-кадров для deep-copy fork. При 128 МБ ОЗУ это
+   [80MB,128MB); если Multiboot сообщил больше памяти, пул расширяется
+   до верха RAM (минус 16 МБ запаса под ACPI/резерв). */
 #define FORK_FRAME_BASE   0x05000000u
-#define FORK_FRAME_END    0x08000000u
 #define FORK_FRAME_SIZE   0x00400000u
-#define FORK_FRAME_COUNT  ((FORK_FRAME_END - FORK_FRAME_BASE) / FORK_FRAME_SIZE)
-static uint8_t g_fork_frames[FORK_FRAME_COUNT];
+#define FORK_FRAME_SLOTS  256
+static uint32_t g_fork_frame_base = FORK_FRAME_BASE;
+static uint32_t g_fork_frame_end = 0x08000000u;
+static uint32_t g_fork_frame_count = (0x08000000u - FORK_FRAME_BASE) / FORK_FRAME_SIZE;
+static uint8_t g_fork_frames[FORK_FRAME_SLOTS];
 static uint32_t g_fork_frame_next = 0;
 
+void paging_set_memory_limit(uint32_t total_bytes) {
+    if (total_bytes < (uint32_t)IDENTITY_MB * 1024u * 1024u)
+        total_bytes = (uint32_t)IDENTITY_MB * 1024u * 1024u;
+    if (total_bytes > 1024u * 1024u * 1024u) total_bytes = 1024u * 1024u * 1024u;
+    uint32_t aligned = total_bytes & ~0x3FFFFFu;
+    g_identity_bytes = aligned;
+    uint32_t end = aligned;
+    if (aligned > (uint32_t)IDENTITY_MB * 1024u * 1024u)
+        end = aligned - 16u * 1024u * 1024u;   /* резерв вверху RAM */
+    if (end > g_fork_frame_base) {
+        uint32_t frames = (end - g_fork_frame_base) / FORK_FRAME_SIZE;
+        if (frames > FORK_FRAME_SLOTS) frames = FORK_FRAME_SLOTS;
+        g_fork_frame_end = end;
+        g_fork_frame_count = frames;
+    }
+}
+
 static uint32_t fork_frame_alloc(void) {
-    for (uint32_t i = 0; i < FORK_FRAME_COUNT; i++) {
-        uint32_t idx = (g_fork_frame_next + i) % FORK_FRAME_COUNT;
+    for (uint32_t i = 0; i < g_fork_frame_count; i++) {
+        uint32_t idx = (g_fork_frame_next + i) % g_fork_frame_count;
         if (!g_fork_frames[idx]) {
             g_fork_frames[idx] = 1;
-            g_fork_frame_next = (idx + 1) % FORK_FRAME_COUNT;
-            return FORK_FRAME_BASE + idx * FORK_FRAME_SIZE;
+            g_fork_frame_next = (idx + 1) % g_fork_frame_count;
+            return g_fork_frame_base + idx * FORK_FRAME_SIZE;
         }
     }
     return 0;
 }
 
 static int fork_frame_is_pool(uint32_t phys) {
-    return phys >= FORK_FRAME_BASE && phys < FORK_FRAME_END;
+    return phys >= g_fork_frame_base && phys < g_fork_frame_end;
 }
 
 static void fork_frame_free(uint32_t phys) {
     if (!fork_frame_is_pool(phys)) return;
-    g_fork_frames[(phys - FORK_FRAME_BASE) / FORK_FRAME_SIZE] = 0;
+    g_fork_frames[(phys - g_fork_frame_base) / FORK_FRAME_SIZE] = 0;
 }
 
 uint32_t paging_clone_dir_deep(uint32_t src_cr3) {
@@ -286,7 +310,7 @@ int paging_privatize_user_pde(uint32_t cr3, uint32_t pde_index) {
     /* Если PDE уже указывает в пул fork-кадров — уже приватный. */
     if (e & 0xFFC00000u) {
         uint32_t cur = e & 0xFFC00000u;
-        if (cur >= FORK_FRAME_BASE && cur < FORK_FRAME_END) return 0;
+        if (fork_frame_is_pool(cur)) return 0;
     }
     uint32_t phys = fork_frame_alloc();
     if (!phys) return -1;
@@ -303,7 +327,7 @@ void paging_free_pde_frame(uint32_t cr3, uint32_t pde_index) {
     uint32_t e = dir[pde_index];
     if ((e & PDE_PRESENT) && (e & PDE_PSE)) {
         uint32_t phys = e & 0xFFC00000u;
-        if (phys >= FORK_FRAME_BASE && phys < FORK_FRAME_END) {
+        if (fork_frame_is_pool(phys)) {
             fork_frame_free(phys);
         }
     }
@@ -366,11 +390,11 @@ void paging_get_stats(uint32_t* asdir_used, uint32_t* asdir_max,
                       uint32_t* pf_count) {
     uint32_t a = 0, f = 0;
     for (int i = 0; i < PAGING_ASDIR_MAX; i++) if (g_asdir_used[i]) a++;
-    for (uint32_t i = 0; i < FORK_FRAME_COUNT; i++) if (g_fork_frames[i]) f++;
+    for (uint32_t i = 0; i < g_fork_frame_count; i++) if (g_fork_frames[i]) f++;
     if (asdir_used) *asdir_used = a;
     if (asdir_max) *asdir_max = PAGING_ASDIR_MAX;
     if (frames_used) *frames_used = f;
-    if (frames_total) *frames_total = FORK_FRAME_COUNT;
+    if (frames_total) *frames_total = g_fork_frame_count;
     if (pf_count) *pf_count = g_pf_count;
 }
 

@@ -394,7 +394,11 @@ bool user_check_password(const char* name, const char* password) {
         if (hv < 0) return false;
         want = (want << 4) | (uint32_t)hv;
     }
-    return fnv_password(salt, password) == want;
+    if (fnv_password(salt, password) != want) return false;
+    /* Успешный вход по старому FNV-1a-хэшу: сразу перехешируем пароль в
+       PBKDF2-HMAC-SHA256 и сохраняем /etc/shadow (одноразовая миграция). */
+    user_set_password(name, password);
+    return true;
 }
 
 static void create_default_users(void) {

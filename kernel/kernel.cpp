@@ -532,6 +532,31 @@ static void boot_register_services(void) {
                      (size_t)(user_ksshd_end - user_ksshd_start), 0, 0, 1);
 }
 
+/* Multiboot2 basic-memory tag (type 4): mem_lower + mem_upper в КБ. */
+static uint32_t mb2_memory_kb(uint32_t mbi) {
+    if (!mbi) return 0;
+    const uint8_t* base = (const uint8_t*)mbi;
+    uint32_t total = *(const uint32_t*)base;
+    if (total < 16 || total > 16u * 1024u * 1024u) return 0;
+    const uint8_t* p = base + 8;
+    const uint8_t* end = base + total;
+    while (p + 8 <= end) {
+        uint32_t type = *(const uint32_t*)p;
+        uint32_t size = *(const uint32_t*)(p + 4);
+        if (type == 0) break;
+        if (type == 4 && size >= 16) {
+            uint32_t lower = *(const uint32_t*)(p + 8);
+            uint32_t upper = *(const uint32_t*)(p + 12);
+            return lower + upper;
+        }
+        if (size < 8) break;
+        uint32_t step = (size + 7u) & ~7u;
+        if (step < 8 || p + step > end) break;
+        p += step;
+    }
+    return 0;
+}
+
 // Точка входа ядра (multiboot2 info pointer; 0 if unavailable)
 extern "C" void kernel_main(uint32_t multiboot_info) {
     terminal_initialize();
@@ -577,6 +602,10 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
     print_status("OK", "IDT", vga_entry_color(VGA_COLOR_LIGHT_GREEN, VGA_COLOR_BLACK));
     current_row++;
 
+    {
+        uint32_t memkb = mb2_memory_kb(multiboot_info);
+        if (memkb) paging_set_memory_limit(memkb * 1024u);
+    }
     paging_init();
     terminal_init_graphics(multiboot_info);
     terminal_set_cursor(current_row, 0);
@@ -2047,7 +2076,20 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
                         full_path[j] = 0;
                     }
                     
-                    if (vfs_write(full_path, cmd+i, len-i) == 0) {
+                    /* "\n" в аргументе — перенос строки (удобно создавать
+                       многострочные файлы вроде /etc/ssh/sshd.conf одной
+                       командой; строковый лимит консоли — 127 символов). */
+                    char wtext[128];
+                    size_t wl = 0;
+                    for (size_t k = i; k < len && wl + 1 < sizeof(wtext); k++) {
+                        if (cmd[k] == '\\' && k + 1 < len && cmd[k + 1] == 'n') {
+                            wtext[wl++] = '\n';
+                            k++;
+                        } else {
+                            wtext[wl++] = cmd[k];
+                        }
+                    }
+                    if (vfs_write(full_path, wtext, wl) == 0) {
                         terminal_writestring("\nFile created");
                     } else {
                         terminal_writestring("\nError writing file");

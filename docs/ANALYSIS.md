@@ -57,3 +57,31 @@ Sprint 5: финальная очистка и верификация release ca
   CI-workflow (шаг `ssh-smoke`).
 - Ограничения: одно SSH-соединение одновременно; нет SFTP/проброса
   портов/rekey/RSA-ключей.
+
+## SSH: параллельные сессии, конфиг, sshkey, миграция хэшей (2026-12-22, часть 2)
+
+- `sshd` теперь fork-per-connection: до `MaxSessions` (по умолчанию 4,
+  максимум 6) одновременных сессий; слушающий сокет остаётся у родителя,
+  worker закрывает только свою ссылку. Учёт активных сессий — через
+  `SYS_CHILD_COUNT` (живые дети), а не ручной счётчик.
+- `/etc/ssh/sshd.conf`: `Port`, `PasswordAuthentication`,
+  `PubkeyAuthentication`, `PermitRootLogin`, `MaxSessions`, `Banner`;
+  применяется после `systemctl restart sshd`.
+- `sshkey add|list|remove <user> <base64>` в user-shell (только root);
+  добавление само создаёт `.ssh`, ставит перевод строки и проверяет дубли.
+- Одноразовая миграция `name|salt|fnv8` → PBKDF2 в `user_check_password()`
+  при первом успешном входе (консоль или SSH).
+- Ядро:
+  - сокеты учитывают fd-ссылки (`refs`), `SYS_SOCKET/ACCEPT` возвращают
+    пользовательские fd, остальные socket-вызовы транслируют fd→handle;
+    `fork`/`dup2`/`close` корректно считают ссылки — необходимо для
+    fork-per-connection;
+  - Multiboot2 basic-memory тег: identity-отображение и пул fork-кадров
+    растут с ОЗУ (128 МБ → 12 кадров, 256 МБ → 39, 1 ГБ → 231; резерв
+    16 МБ сверху), `PAGING_ASDIR_MAX` 16 → 24. Без этого вторая сессия
+    падала на `fork` relay;
+  - новые `SYS_MKDIR (55)`, `SYS_REAP (56)`, `SYS_CHILD_COUNT (57)`;
+  - консольный `write` понимает `\n`.
+- Тесты: `ssh-smoke` расширен (миграция FNV, `sshkey`, 3 параллельные
+  сессии, конфиг/перезапуск, `MaxSessions 1`); `ci-smoke` и `ssh-smoke` —
+  PASS. Обновлены `docs/SSH.md`, `SYSCALL_API.md`, README.

@@ -66,6 +66,9 @@ typedef long ssize_t;
 #define SYS_SYSINFO     52
 #define SYS_TASK_LIST   53
 #define SYS_AUTH_CHECK  54
+#define SYS_MKDIR       55
+#define SYS_REAP        56
+#define SYS_CHILD_COUNT 57
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -250,6 +253,14 @@ static inline long sys_auth_check(const char* user, const char* pass) {
     return syscall3(SYS_AUTH_CHECK, (uint32_t)(unsigned long)user,
                     (uint32_t)(unsigned long)pass);
 }
+/* Создать каталог (для ring3 — только от root). 0 = успех. */
+static inline long sys_mkdir(const char* path) {
+    return syscall2(SYS_MKDIR, (uint32_t)(unsigned long)path);
+}
+/* Неблокирующий сбор завершившихся детей: pid или 0. */
+static inline long sys_reap(void) { return syscall1(SYS_REAP); }
+/* Число живых (не zombie) дочерних задач текущей задачи. */
+static inline long sys_child_count(void) { return syscall1(SYS_CHILD_COUNT); }
 static inline long sys_getpid(void) { return syscall1(SYS_GETPID); }
 static inline long sys_getppid(void) { return syscall1(SYS_GETPPID); }
 static inline long sys_kill(long pid, int sig) {

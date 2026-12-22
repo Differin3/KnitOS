@@ -4,12 +4,16 @@
 # Boots myos.iso with user-mode networking, provisions authorized_keys over
 # the serial console, then checks with the host OpenSSH client:
 #   * password auth (demo/demo), wrong password, empty root password rejected,
-#   * publickey auth (ssh-ed25519) for demo and root,
-#   * auth attempt limit,
+#   * legacy FNV-1a shadow entry is accepted once and rehashed to PBKDF2,
+#   * publickey auth (ssh-ed25519) for demo and root, foreign key rejected,
+#   * `sshkey add|list|remove` management and its root-only rule,
+#   * the auth attempt limit,
+#   * parallel sessions (two interactive + one exec at once),
 #   * an interactive session survives > 60 s of idling,
-#   * a >30 KB binary output (`cat /tmp/sh.elf`) arrives without loss (PTY
-#     backpressure instead of dropped bytes),
-#   * the host key is random and persisted across a reboot.
+#   * a >20 KB binary output arrives without loss (PTY backpressure),
+#   * the host key is random and persisted across a reboot,
+#   * /etc/ssh/sshd.conf: Port, PasswordAuthentication no, PermitRootLogin no,
+#     MaxSessions 1 and Banner, applied via `systemctl restart sshd`.
 #
 # Requirements: qemu-system-i386, python3, ssh, ssh-keygen.
 #   tests/ssh-smoke.sh              # build + run
@@ -48,14 +52,22 @@ import tempfile
 import time
 
 root, img, logdir, qemu_bin = sys.argv[1:5]
-PORT = int(os.environ.get("SSH_TEST_PORT", "2222"))
+HOST_SSH_PORT = int(os.environ.get("SSH_TEST_PORT", "2222"))
+HOST_CFG_PORT = int(os.environ.get("SSH_TEST_CFG_PORT", "2223"))
+PORT = HOST_SSH_PORT
 TMP = tempfile.mkdtemp(prefix="knit-ssh-")
 
-key_path = os.path.join(TMP, "id_ed25519")
-subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-q", "-f", key_path], check=True)
-with open(key_path + ".pub", "r", encoding="utf-8") as f:
-    pub_b64 = f.read().split()[1]
-pub_line = "ssh-ed25519 " + pub_b64
+
+def make_key(name):
+    path = os.path.join(TMP, name)
+    subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-q", "-f", path], check=True)
+    with open(path + ".pub", "r", encoding="utf-8") as f:
+        return path, f.read().split()[1]
+
+
+key_path, pub_b64 = make_key("id_ed25519")
+key2_path, pub2_b64 = make_key("id_ed25519_second")
+wrong_key, _ = make_key("id_ed25519_wrong")
 sh_elf_size = os.path.getsize(os.path.join(root, "user", "sh.elf"))
 with open(os.path.join(root, "user", "sh.elf"), "rb") as f:
     sh_elf = f.read()
@@ -79,7 +91,8 @@ cmd = [
     "-drive", "file=%s,if=none,format=raw,id=disk0" % img,
     "-device", "ich9-ahci,id=ahci0",
     "-device", "ide-hd,drive=disk0,bus=ahci0.0",
-    "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22" % PORT,
+    "-netdev", ("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22,"
+                "hostfwd=tcp:127.0.0.1:%d-:2222") % (HOST_SSH_PORT, HOST_CFG_PORT),
     "-device", "virtio-net-pci,netdev=net0",
     "-no-reboot",
 ]
@@ -144,6 +157,11 @@ def stop_qemu():
     proc = None
 
 
+def send_serial(line):
+    proc.stdin.write(line.encode())
+    proc.stdin.flush()
+
+
 def boot_and_login():
     global proc
     proc = start_qemu()
@@ -158,11 +176,6 @@ def boot_and_login():
     send_serial("\n")
     if not wait_from(m, "root > ", 60):
         raise RuntimeError("login: no shell prompt")
-
-
-def send_serial(line):
-    proc.stdin.write(line.encode())
-    proc.stdin.flush()
 
 
 def serial_cmd(line, expect, timeout=30, label=None):
@@ -188,16 +201,17 @@ def ssh_env(askpass=None):
 
 def ssh_common():
     return [
-        "ssh", "-p", str(PORT),
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "LogLevel=ERROR",
         "-o", "ConnectTimeout=10",
+        "-o", "LogLevel=ERROR",
     ]
 
 
-def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90):
-    args = ssh_common() + list(extra) + ["%s@127.0.0.1" % user, remote_cmd]
+def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90, port=None):
+    port = PORT if port is None else port
+    args = (["ssh", "-p", str(port)] + list(extra) + ssh_common()
+            + ["%s@127.0.0.1" % user, remote_cmd])
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=ssh_env(askpass))
     try:
@@ -209,6 +223,63 @@ def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90):
     return p.returncode, out, err
 
 
+class Interactive:
+    def __init__(self, user, extra=(), askpass=None, port=None):
+        port = PORT if port is None else port
+        args = (["ssh", "-p", str(port), "-tt"] + list(extra) + ssh_common()
+                + ["%s@127.0.0.1" % user])
+        self.buf = []
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, env=ssh_env(askpass), bufsize=0)
+        self.sel = selectors.DefaultSelector()
+        self.sel.register(self.p.stdout, selectors.EVENT_READ)
+
+    def pump(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            for key, _ in self.sel.select(max(0, min(end - time.time(), 0.2))):
+                try:
+                    data = os.read(key.fileobj.fileno(), 4096)
+                except OSError:
+                    return
+                if not data:
+                    return
+                self.buf.append(data)
+
+    def text(self):
+        return b"".join(self.buf)
+
+    def wait_for(self, needle, timeout):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            self.pump(0.2)
+            if needle in self.text():
+                return True
+        return False
+
+    def send(self, data):
+        try:
+            self.p.stdin.write(data)
+            self.p.stdin.flush()
+            return True
+        except OSError:
+            return False
+
+    def close(self):
+        try:
+            self.p.terminate()
+            self.p.wait(timeout=5)
+        except Exception:
+            try:
+                self.p.kill()
+            except Exception:
+                pass
+        try:
+            self.sel.unregister(self.p.stdout)
+        except Exception:
+            pass
+
+
 failures = []
 
 
@@ -218,135 +289,145 @@ def check(label, ok, detail=""):
         failures.append(label)
 
 
+def fnv1a(s):
+    h = 2166136261
+    for ch in s.encode():
+        h ^= ch
+        h = (h * 16777619) & 0xFFFFFFFF
+    return "%08x" % h
+
+
+PASSWORD_OPTS = ["-o", "PreferredAuthentications=password",
+                 "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1"]
+KEY_OPTS = ["-i", key_path, "-o", "IdentitiesOnly=yes",
+            "-o", "PreferredAuthentications=publickey",
+            "-o", "PasswordAuthentication=no", "-o", "BatchMode=yes"]
+
+
 def main():
     global proc
     print("== boot + serial root login")
     boot_and_login()
     print("  [PASS] boot + serial login")
 
-    # The host key must exist, be 32 bytes and readable only by its owner
-    # (mode 0600 = 384).  sshd creates it on first start.
     out = serial_cmd("ls -l /etc", "ssh_host_ed25519_key", label="host key file listed")
     check("host key is 32 bytes, mode 0600",
           "ssh_host_ed25519_key" in out and "mode=384" in out and "size=32" in out,
           out[-300:])
 
-    print("== provision authorized_keys via serial console")
+    print("== provision authorized_keys + legacy FNV shadow, reboot")
     serial_cmd("mkdir /root/.ssh", "Directory created", label="mkdir /root/.ssh")
     serial_cmd("mkdir /home/demo/.ssh", "Directory created", label="mkdir /home/demo/.ssh")
-    serial_cmd("write /root/.ssh/authorized_keys " + pub_line, "File created", label="write root key")
-    serial_cmd("write /home/demo/.ssh/authorized_keys " + pub_line, "File created", label="write demo key")
+    serial_cmd("write /root/.ssh/authorized_keys ssh-ed25519 " + pub_b64, "File created", label="write root key")
+    serial_cmd("write /home/demo/.ssh/authorized_keys ssh-ed25519 " + pub_b64, "File created", label="write demo key")
+    legacy = "demo|deadbeef|" + fnv1a("deadbeefdemo")
+    serial_cmd("write /etc/shadow " + legacy, "File created", label="write legacy FNV shadow")
+    stop_qemu()
+    boot_and_login()
+    print("  [PASS] rebooted with legacy shadow")
 
-    # ---- password auth ----
-    print("== password auth")
+    # ---- password auth + FNV -> PBKDF2 migration ----
+    print("== password auth + legacy hash migration")
     rc, out, err = run_ssh("demo", "id", askpass=askpass_demo,
-                           extra=["-o", "PreferredAuthentications=password",
-                                  "-o", "PubkeyAuthentication=no",
-                                  "-o", "NumberOfPasswordPrompts=1"])
-    check("demo/demo password auth", rc == 0 and b"uid=1000(demo)" in out,
+                           extra=PASSWORD_OPTS + ["-o", "LogLevel=ERROR"])
+    check("legacy FNV password login accepted + migrated", rc == 0 and b"uid=1000(demo)" in out,
           "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
-
-    rc, out, err = run_ssh("demo", "id", askpass=askpass_wrong,
-                           extra=["-o", "PreferredAuthentications=password",
-                                  "-o", "PubkeyAuthentication=no",
-                                  "-o", "NumberOfPasswordPrompts=1"])
+    shadow = serial_cmd("cat /etc/shadow", "demo|", label="read shadow after migration")
+    check("shadow rehashed to PBKDF2", "deadbeef" not in shadow and "|60000|" in shadow,
+          shadow[-300:])
+    rc, out, err = run_ssh("demo", "id", askpass=askpass_demo, extra=PASSWORD_OPTS)
+    check("demo/demo password auth (PBKDF2)", rc == 0 and b"uid=1000(demo)" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "id", askpass=askpass_wrong, extra=PASSWORD_OPTS)
     check("wrong password rejected", rc != 0 and b"uid=" not in out, "rc=%d" % rc)
-
-    rc, out, err = run_ssh("root", "id", askpass=askpass_empty,
-                           extra=["-o", "PreferredAuthentications=password",
-                                  "-o", "PubkeyAuthentication=no",
-                                  "-o", "NumberOfPasswordPrompts=1"])
+    rc, out, err = run_ssh("root", "id", askpass=askpass_empty, extra=PASSWORD_OPTS)
     check("empty root password rejected over SSH", rc != 0, "rc=%d" % rc)
 
     # ---- publickey auth ----
     print("== publickey auth")
-    keyopts = ["-i", key_path, "-o", "IdentitiesOnly=yes",
-               "-o", "PreferredAuthentications=publickey",
-               "-o", "PasswordAuthentication=no", "-o", "BatchMode=yes"]
-    rc, out, err = run_ssh("demo", "id", extra=keyopts)
+    rc, out, err = run_ssh("demo", "id", extra=KEY_OPTS)
     check("demo publickey auth", rc == 0 and b"uid=1000(demo)" in out,
           "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
-
-    rc, out, err = run_ssh("root", "id", extra=keyopts)
+    rc, out, err = run_ssh("root", "id", extra=KEY_OPTS)
     check("root publickey auth", rc == 0 and b"uid=0(root)" in out,
           "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
-
-    # A wrong key (different keypair) must be rejected.
-    wrong_key = os.path.join(TMP, "wrong_ed25519")
-    subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-q", "-f", wrong_key], check=True)
-    rc, out, err = run_ssh("demo", "id", extra=["-i", wrong_key, "-o", "IdentitiesOnly=yes",
-                                                "-o", "PreferredAuthentications=publickey",
-                                                "-o", "PasswordAuthentication=no",
-                                                "-o", "BatchMode=yes"])
+    rc, out, err = run_ssh("demo", "id", extra=[
+        "-i", wrong_key, "-o", "IdentitiesOnly=yes",
+        "-o", "PreferredAuthentications=publickey",
+        "-o", "PasswordAuthentication=no", "-o", "BatchMode=yes"])
     check("unauthorized key rejected", rc != 0, "rc=%d" % rc)
+
+    # ---- sshkey builtin ----
+    print("== sshkey add/list/remove")
+    rc, out, err = run_ssh("root", "sshkey add demo " + pub2_b64, extra=KEY_OPTS)
+    check("root adds demo key via sshkey", rc == 0 and b"added key for demo" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    key2_opts = ["-i", key2_path, "-o", "IdentitiesOnly=yes",
+                 "-o", "PreferredAuthentications=publickey",
+                 "-o", "PasswordAuthentication=no", "-o", "BatchMode=yes"]
+    rc, out, err = run_ssh("demo", "id", extra=key2_opts)
+    check("second key logs in as demo", rc == 0 and b"uid=1000(demo)" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("root", "sshkey list demo", extra=KEY_OPTS)
+    check("sshkey list shows key", rc == 0 and pub2_b64.encode() in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("demo", "sshkey add root " + pub2_b64, extra=KEY_OPTS)
+    check("sshkey denied for non-root", b"permission denied" in out, "out=%r" % out[-200:])
+    rc, out, err = run_ssh("root", "sshkey remove demo " + pub2_b64, extra=KEY_OPTS)
+    check("root removes demo key via sshkey", rc == 0 and b"removed" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "id", extra=key2_opts)
+    check("removed key no longer logs in", rc != 0, "rc=%d" % rc)
 
     # ---- auth attempt limit ----
     print("== auth attempt limit (6 failures -> disconnect)")
     rc, out, err = run_ssh("demo", "id", askpass=askpass_wrong,
                            extra=["-o", "PreferredAuthentications=password",
                                   "-o", "PubkeyAuthentication=no",
-                                  "-o", "NumberOfPasswordPrompts=6"], timeout=120)
+                                  "-o", "NumberOfPasswordPrompts=6"], timeout=150)
     check("6 bad passwords rejected", rc != 0, "rc=%d" % rc)
+    time.sleep(1.5)
+
+    # ---- parallel sessions ----
+    print("== parallel sessions (2 interactive + 1 exec)")
+    s1 = Interactive("demo", extra=KEY_OPTS)
+    s2 = Interactive("demo", extra=KEY_OPTS)
+    ok1 = s1.wait_for(b"demo@knitos", 20)
+    ok2 = s2.wait_for(b"demo@knitos", 20)
+    check("two interactive sessions ready", ok1 and ok2,
+          "s1=%r s2=%r" % (s1.text()[-200:], s2.text()[-200:]))
+    if ok1 and ok2:
+        rc, out, err = run_ssh("demo", "id", extra=KEY_OPTS, timeout=30)
+        check("third session executes while two are open",
+              rc == 0 and b"uid=1000(demo)" in out,
+              "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+        s1.send(b"id\n")
+        s2.send(b"id\n")
+        alive1 = s1.wait_for(b"uid=1000(demo)", 15)
+        alive2 = s2.wait_for(b"uid=1000(demo)", 15)
+        check("both open sessions still respond", alive1 and alive2)
+    s1.close()
+    s2.close()
+    time.sleep(1)
 
     # ---- idle session survives >60 s ----
     print("== idle interactive session (70 s)")
-    p = subprocess.Popen(ssh_common() + ["-tt", "-o", "PreferredAuthentications=password",
-                                         "-o", "PubkeyAuthentication=no",
-                                         "-o", "NumberOfPasswordPrompts=1",
-                                         "demo@127.0.0.1"],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, env=ssh_env(askpass_demo), bufsize=0)
-    out_buf = []
-    isel = selectors.DefaultSelector()
-    isel.register(p.stdout, selectors.EVENT_READ)
-
-    def ipump(seconds):
-        end = time.time() + seconds
-        while time.time() < end:
-            for key, _ in isel.select(min(end - time.time(), 0.2)):
-                try:
-                    data = os.read(key.fileobj.fileno(), 4096)
-                except OSError:
-                    return
-                if not data:
-                    return
-                out_buf.append(data)
-
-    ipump(20)
-    got_prompt = b"demo@knitos" in b"".join(out_buf)
-    check("interactive shell ready", got_prompt, b"".join(out_buf)[-200:].decode("utf-8", "replace"))
-    if got_prompt:
-        t0 = time.time()
+    s = Interactive("demo", extra=KEY_OPTS)
+    ready = s.wait_for(b"demo@knitos", 25)
+    check("interactive shell ready", ready, s.text()[-200:].decode("utf-8", "replace"))
+    if ready:
         time.sleep(70)
-        try:
-            p.stdin.write(b"id\n")
-            p.stdin.flush()
-        except OSError:
-            pass
-        deadline = time.time() + 20
-        while time.time() < deadline and b"uid=1000(demo)" not in b"".join(out_buf):
-            ipump(0.5)
-        check("session alive after 70 s idle",
-              b"uid=1000(demo)" in b"".join(out_buf),
-              b"".join(out_buf)[-300:].decode("utf-8", "replace"))
-        try:
-            p.stdin.write(b"exit\n")
-            p.stdin.flush()
-        except OSError:
-            pass
-    try:
-        p.terminate()
-        p.wait(timeout=5)
-    except Exception:
-        p.kill()
-    try:
-        isel.unregister(p.stdout)
-    except Exception:
-        pass
+        still_open = s.p.poll() is None
+        s.send(b"id\n")
+        alive = s.wait_for(b"uid=1000(demo)", 20)
+        check("session alive after 70 s idle", still_open and alive,
+              "poll=%r out=%r" % (s.p.poll(), s.text()[-300:]))
+    s.close()
+    time.sleep(1)
 
     # ---- large output through the PTY ----
     print("== large output (cat /tmp/sh.elf, %d bytes expected after CRLF)" % sh_elf_out_len)
-    rc, out, err = run_ssh("demo", "cat /tmp/sh.elf", extra=keyopts, timeout=180)
+    rc, out, err = run_ssh("demo", "cat /tmp/sh.elf", extra=KEY_OPTS, timeout=180)
     check("cat /tmp/sh.elf exits 0", rc == 0, "rc=%d err=%r" % (rc, err[-300:]))
     check("large output intact (%d bytes)" % sh_elf_out_len,
           len(out) == sh_elf_out_len, "got %d bytes, expected %d" % (len(out), sh_elf_out_len))
@@ -359,7 +440,6 @@ def main():
     hostkey1 = ks.stdout.decode("utf-8", "replace").strip()
     check("ssh-keyscan got host key", "ssh-ed25519" in hostkey1, hostkey1)
     stop_qemu()
-    m = len(text())
     boot_and_login()
     ks = subprocess.run(["ssh-keyscan", "-p", str(PORT), "-t", "ed25519", "127.0.0.1"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -367,6 +447,46 @@ def main():
     hostkey2 = ks.stdout.decode("utf-8", "replace").strip()
     check("host key is stable across reboot", hostkey1 == hostkey2 and bool(hostkey1),
           "%r != %r" % (hostkey1, hostkey2))
+
+    # ---- /etc/ssh/sshd.conf + systemctl restart sshd ----
+    print("== sshd.conf: Port 2222, PasswordAuthentication no, PermitRootLogin no, MaxSessions 1, Banner")
+    serial_cmd("mkdir /etc/ssh", "Directory created", label="mkdir /etc/ssh")
+    cfg = ("write /etc/ssh/sshd.conf Port 2222\\nPasswordAuthentication no\\n"
+           "MaxSessions 1\\nPermitRootLogin no\\nBanner Hi")
+    serial_cmd(cfg, "File created", label="write sshd.conf (with \\n escapes)")
+    serial_cmd("systemctl restart sshd", ": ok", label="systemctl restart sshd")
+    time.sleep(2)
+    rc, out, err = run_ssh("demo", "id", extra=KEY_OPTS, port=HOST_CFG_PORT)
+    check("publickey on configured port 2222", rc == 0 and b"uid=1000(demo)" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    time.sleep(1.5)
+    rc, out, err = run_ssh("demo", "id", askpass=askpass_demo,
+                           extra=PASSWORD_OPTS, port=HOST_CFG_PORT)
+    check("PasswordAuthentication no enforced",
+          rc != 0 and b"too many sessions" not in err, "rc=%d err=%r" % (rc, err[-200:]))
+    time.sleep(1.5)
+    rc, out, err = run_ssh("root", "id", extra=KEY_OPTS, port=HOST_CFG_PORT)
+    check("PermitRootLogin no enforced",
+          rc != 0 and b"too many sessions" not in err, "rc=%d err=%r" % (rc, err[-200:]))
+    time.sleep(1.5)
+    rc, out, err = run_ssh("demo", "id",
+                           extra=["-o", "LogLevel=INFO"] + KEY_OPTS, port=HOST_CFG_PORT)
+    check("Banner shown", (b"Hi" in err or b"Hi" in out) and b"too many sessions" not in err,
+          "out=%r err=%r" % (out[-200:], err[-200:]))
+    time.sleep(1.5)
+    s1 = Interactive("demo", extra=KEY_OPTS, port=HOST_CFG_PORT)
+    ready = s1.wait_for(b"demo@knitos", 20)
+    check("interactive session on 2222 ready", ready, s1.text()[-200:].decode("utf-8", "replace"))
+    if ready:
+        rc, out, err = run_ssh("demo", "id", extra=KEY_OPTS, timeout=25, port=HOST_CFG_PORT)
+        check("MaxSessions 1 rejects second session",
+              rc != 0 and b"uid=" not in out and b"too many sessions" in err,
+              "rc=%d out=%r err=%r" % (rc, out[-100:], err[-200:]))
+        s1.send(b"id\n")
+        alive = s1.wait_for(b"uid=1000(demo)", 15)
+        check("first session survives rejected second one", alive,
+              s1.text()[-200:].decode("utf-8", "replace"))
+    s1.close()
 
     if failures:
         print("[FAIL] ssh-smoke: %d check(s) failed: %s" % (len(failures), ", ".join(failures)))

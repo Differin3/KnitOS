@@ -28,7 +28,12 @@ int socket_send(int fd, const void* buf, size_t len);
 int socket_recv(int fd, void* buf, size_t len, int timeout_ms);
 int socket_close(int fd);
 
-/* Close every socket owned by pid. Returns number closed. */
+/* Счётчик fd-ссылок (fork/dup2/accept). socket_unref закрывает сокет,
+   когда ссылок не осталось. */
+void socket_ref(int fd);
+int socket_unref(int fd);
+
+/* Close kernel-owned sockets of pid that have no fd references. */
 int socket_close_by_pid(int pid);
 
 /* Tag socket with service name / synthetic PID (shown in ports/netstat) */

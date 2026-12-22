@@ -138,6 +138,10 @@ int task_exec_user(const char* path);
 int task_exec_user_argv(const char* path, int argc, const char* const* argv);
 int task_fork_user(void);
 int task_wait_child(int pid, int* status_out);
+/* Неблокирующий сбор зомби текущей задачи: pid или 0. */
+int task_reap_child(void);
+/* Число живых (не zombie) детей текущей задачи. */
+int task_child_count(void);
 
 /* Per-task uid. 0 = root, обычный user = 1000. */
 int task_getuid(void);

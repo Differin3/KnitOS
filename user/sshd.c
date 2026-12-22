@@ -39,6 +39,7 @@
 #define MSG_USERAUTH_REQUEST 50
 #define MSG_USERAUTH_FAILURE 51
 #define MSG_USERAUTH_SUCCESS 52
+#define MSG_USERAUTH_BANNER 53
 #define MSG_USERAUTH_PK_OK  60
 #define MSG_GLOBAL_REQUEST  80
 #define MSG_REQUEST_SUCCESS 81
@@ -53,6 +54,107 @@
 #define MSG_CHANNEL_REQUEST 98
 #define MSG_CHANNEL_SUCCESS 99
 #define MSG_CHANNEL_FAILURE 100
+
+/* ---------------- /etc/ssh/sshd.conf ---------------- */
+#define SSH_CONF_PATH "/etc/ssh/sshd.conf"
+
+struct ssh_cfg {
+    int port;
+    int password_auth;
+    int pubkey_auth;
+    int permit_root;
+    int max_sessions;
+    char banner[160];
+};
+static struct ssh_cfg g_cfg;
+static char g_methods[40];
+
+static char lc_ascii(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+static int ci_eq(const char* a, const char* b) {
+    while (*a && *b) {
+        if (lc_ascii(*a) != lc_ascii(*b)) return 0;
+        a++; b++;
+    }
+    return lc_ascii(*a) == lc_ascii(*b);
+}
+static int cfg_yesno(const char* v) {
+    return ci_eq(v, "yes") || ci_eq(v, "on") || ci_eq(v, "true") || strcmp(v, "1") == 0;
+}
+static int cfg_uint(const char* s, int defval) {
+    int v = 0, any = 0;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; any = 1; if (v > 1000000) break; }
+    return any ? v : defval;
+}
+static void cfg_defaults(void) {
+    g_cfg.port = SSH_PORT;
+    g_cfg.password_auth = 1;
+    g_cfg.pubkey_auth = 1;
+    g_cfg.permit_root = 1;
+    g_cfg.max_sessions = 4;
+    g_cfg.banner[0] = 0;
+}
+static void cfg_apply(const char* key, const char* val) {
+    if (ci_eq(key, "Port")) {
+        int p = cfg_uint(val, 0);
+        if (p >= 1 && p <= 65535) g_cfg.port = p;
+    } else if (ci_eq(key, "PasswordAuthentication")) {
+        g_cfg.password_auth = cfg_yesno(val);
+    } else if (ci_eq(key, "PubkeyAuthentication")) {
+        g_cfg.pubkey_auth = cfg_yesno(val);
+    } else if (ci_eq(key, "PermitRootLogin")) {
+        g_cfg.permit_root = cfg_yesno(val);
+    } else if (ci_eq(key, "MaxSessions")) {
+        int n = cfg_uint(val, 0);
+        if (n < 1) n = 1;
+        if (n > 6) n = 6;   /* KPTY_MAX=8 и TASK_MAX=32 */
+        g_cfg.max_sessions = n;
+    } else if (ci_eq(key, "Banner")) {
+        int i = 0;
+        while (val[i] && i + 1 < (int)sizeof(g_cfg.banner)) { g_cfg.banner[i] = val[i]; i++; }
+        g_cfg.banner[i] = 0;
+    }
+}
+static void load_config(void) {
+    cfg_defaults();
+    int fd = (int)sys_open(SSH_CONF_PATH, O_RDONLY, 0);
+    if (fd < 0) return;
+    static char buf[2048];
+    long n = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (n <= 0) return;
+    buf[n] = 0;
+    char* p = buf;
+    while (*p) {
+        char* line = p;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') { *p = 0; p++; }
+        int len = (int)strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t'))
+            line[--len] = 0;
+        char* s = line;
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s || *s == '#' || *s == ';') continue;
+        char* sep = s;
+        while (*sep && *sep != ' ' && *sep != '\t' && *sep != '=') sep++;
+        char* val = sep;
+        if (*sep == '=') { *sep = 0; val = sep + 1; }
+        else if (*sep) { *sep = 0; val = sep + 1; }
+        while (*val == ' ' || *val == '\t') val++;
+        cfg_apply(s, val);
+    }
+}
+
+static const char* auth_methods(void) {
+    g_methods[0] = 0;
+    if (g_cfg.password_auth) strcpy(g_methods, "password");
+    if (g_cfg.pubkey_auth) {
+        if (g_methods[0]) strcat(g_methods, ",");
+        strcat(g_methods, "publickey");
+    }
+    return g_methods;
+}
 
 static int eq_token(const uint8_t* p, uint32_t n, const char* s) {
     size_t l = strlen(s);
@@ -511,9 +613,10 @@ static int verify_password(const char* user, const char* pass) {
 }
 
 static int auth_failure(void) {
-    uint8_t f[64]; struct buf b; b.p = f; b.len = 0; b.cap = sizeof(f);
+    uint8_t f[80]; struct buf b; b.p = f; b.len = 0; b.cap = sizeof(f);
+    const char* m = auth_methods();
     bw_u8(&b, MSG_USERAUTH_FAILURE);
-    bw_str(&b, "password,publickey", 18);
+    bw_str(&b, m, (uint32_t)strlen(m));
     bw_u8(&b, 0);
     return ssh_send(f, b.len);
 }
@@ -711,6 +814,17 @@ static int do_userauth(void) {
     const uint8_t* svc = br_string(&r, &n);
     if (!eq_token(svc, n, "ssh-userauth")) return -1;
     if (service_accept("ssh-userauth") < 0) return -1;
+    if (g_cfg.banner[0]) {
+        uint8_t bn[220]; struct buf bb; bb.p = bn; bb.len = 0; bb.cap = sizeof(bn);
+        bw_u8(&bb, MSG_USERAUTH_BANNER);
+        bw_str(&bb, g_cfg.banner, (uint32_t)strlen(g_cfg.banner));
+        bw_str(&bb, "", 0);
+        if (ssh_send(bn, bb.len) < 0) return -1;
+    }
+    if (!g_cfg.password_auth && !g_cfg.pubkey_auth) {
+        send_disconnect(14, "no authentication methods enabled");
+        return -1;
+    }
 
     int tries = 0;
     for (;;) {
@@ -741,18 +855,21 @@ static int do_userauth(void) {
 
         int ok = 0, pk_ok = 0;
         const uint8_t* pk_blob = 0; uint32_t pk_len = 0;
+        int root_ok = !(strcmp(g_user, "root") == 0) || g_cfg.permit_root;
         if (eq_token(service, sn, "ssh-connection")) {
             if (eq_token(method, mn, "password")) {
-                uint8_t chg = br_u8(&ur);
-                uint32_t pn;
-                const uint8_t* pass = br_string(&ur, &pn);
-                if (!chg && pn < 128 && ur.pos <= plen) {
-                    char pw[128];
-                    memcpy(pw, pass, pn); pw[pn] = 0;
-                    ok = verify_password(g_user, pw);
+                if (g_cfg.password_auth && root_ok) {
+                    uint8_t chg = br_u8(&ur);
+                    uint32_t pn;
+                    const uint8_t* pass = br_string(&ur, &pn);
+                    if (!chg && pn < 128 && ur.pos <= plen) {
+                        char pw[128];
+                        memcpy(pw, pass, pn); pw[pn] = 0;
+                        ok = verify_password(g_user, pw);
+                    }
                 }
             } else if (eq_token(method, mn, "publickey")) {
-                if (have_user)
+                if (g_cfg.pubkey_auth && root_ok && have_user)
                     handle_publickey(&ur, home, have_user, &ok, &pk_ok, &pk_blob, &pk_len);
             }
         }
@@ -1032,6 +1149,19 @@ static int read_version(int fd, char* out, int cap) {
     return n;
 }
 
+/* Отказ до KEX: версия + SSH_MSG_DISCONNECT в открытом виде. */
+static void reject_connection(int c, uint32_t reason, const char* desc) {
+    g_fd = c;
+    g_seq_in = g_seq_out = 0;
+    g_encrypted = 0;
+    g_idle_chunks = 1;
+    if (send_all(c, SSHV "\r\n", (int)strlen(SSHV) + 2) < 0) return;
+    char vc[64];
+    if (read_version(c, vc, sizeof(vc)) < 0) return;
+    if (strncmp(vc, "SSH-", 4) != 0) return;
+    send_disconnect(reason, desc);
+}
+
 static void serve(int c) {
     g_fd = c;
     g_seq_in = g_seq_out = 0;
@@ -1059,21 +1189,43 @@ static void serve(int c) {
 
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
+    load_config();
     if (host_key_init() != 0) return 1;
 
     int lfd = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) return 1;
     struct sockaddr_in addr;
     addr.sin_family = AF_INET;
-    addr.sin_port = SSH_PORT;
+    addr.sin_port = (uint16_t)g_cfg.port;
     addr.sin_addr = 0;
     if (sys_bind(lfd, &addr) < 0) return 1;
     if (sys_listen(lfd, 4) < 0) return 1;
+
     for (;;) {
         int c = (int)sys_accept(lfd, 10000);
+        long rp;
+        while ((rp = sys_reap()) > 0) { /* подчищаем зомби; учёт — по живым детям */ }
         if (c < 0) continue;
-        serve(c);
-        sys_sock_close(c);
+        /* Число активных сессий = число живых дочерних worker-процессов.
+           Счётчик в переменной мог разойтись: зомби ребёнка может быть
+           убран другим fork раньше, чем родитель сделает waitpid. */
+        int active = (int)sys_child_count();
+        if (active < 0) active = 0;
+        if (active >= g_cfg.max_sessions) {
+            reject_connection(c, 12, "too many sessions");
+            sys_sock_close(c);
+            continue;
+        }
+        long pid = sys_fork();
+        if (pid == 0) {
+            /* Ребёнок обслуживает одно соединение; слушающий сокет ему
+               больше не нужен (refcount в ядре, родитель продолжает accept). */
+            sys_sock_close(lfd);
+            serve(c);
+            sys_sock_close(c);
+            sys_exit(0);
+        }
+        sys_sock_close(c);          /* родительская ссылка на принятый сокет */
     }
     return 0;
 }

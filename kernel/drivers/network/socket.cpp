@@ -39,6 +39,10 @@ struct socket_entry {
     int udp_q_count;
     int owner_pid;
     char owner[NET_OWNER_MAX];
+    /* Сколько fd-таблиц задач ссылается на этот сокет (fork/dup2/accept).
+       Закрываем сокет только при переходе 1 -> 0. Ядровые сокеты, не
+       попавшие в fd-таблицы (refs == 0), закрываются по owner_pid. */
+    int refs;
 };
 
 static struct socket_entry sockets[SOCKET_MAX];
@@ -67,6 +71,7 @@ static void socket_reset(struct socket_entry* s) {
     s->udp_q_head = 0;
     s->udp_q_tail = 0;
     s->udp_q_count = 0;
+    s->refs = 0;
     {
         int cur = sched_current_id();
         s->owner_pid = cur >= 0 ? cur : 0;
@@ -386,12 +391,28 @@ int socket_close(int fd) {
     return 0;
 }
 
+void socket_ref(int fd) {
+    struct socket_entry* s = socket_get(fd);
+    if (s) s->refs++;
+}
+
+int socket_unref(int fd) {
+    struct socket_entry* s = socket_get(fd);
+    if (!s) return -1;
+    if (s->refs > 0) s->refs--;
+    if (s->refs == 0) return socket_close(fd);
+    return 0;
+}
+
 int socket_close_by_pid(int pid) {
     if (pid < 0) return 0;
     int n = 0;
     for (int i = 0; i < SOCKET_MAX; i++) {
         if (!sockets[i].used) continue;
         if (sockets[i].owner_pid != pid) continue;
+        /* Сокеты, на которые ещё есть fd-ссылки (в т.ч. у потомков после
+           fork), закроются через socket_unref в task_fd_close_all. */
+        if (sockets[i].refs > 0) continue;
         if (socket_close(i) == 0) n++;
     }
     return n;

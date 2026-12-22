@@ -69,7 +69,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - DHCP client, DNS resolver
 - Sockets API + TCP/UDP echo servers
 - HTTP/1.1 server (`/www`, Keep-Alive) & client
-- SSHv2 server `sshd` on `:22` — curve25519-sha256 + strict KEX, Ed25519 host key, chacha20-poly1305, password (PBKDF2) and `ssh-ed25519` public-key auth
+- SSHv2 server `sshd` on `:22` — curve25519-sha256 + strict KEX, Ed25519 host key, chacha20-poly1305, password (PBKDF2) and `ssh-ed25519` public-key auth, parallel sessions (fork per connection, `MaxSessions`), `/etc/ssh/sshd.conf`, `sshkey` key management
 - `ping`, `traceroute`, `tcpdump`, `ifconfig`
 
 **Users, security & shell**
@@ -268,9 +268,11 @@ tests/ci-smoke.sh --skip-build # reuse the existing myos.iso
 
 [`tests/ssh-smoke.sh`](tests/ssh-smoke.sh) boots the same ISO with user-mode
 networking and checks the SSHv2 server with the host OpenSSH client: password
-and public-key auth, rejected passwords/keys, the auth-attempt limit, an
-interactive session idling for 70 s, loss-free 20 KB output, and host-key
-persistence across a reboot (needs `ssh` and `ssh-keygen`):
+and public-key auth, legacy FNV→PBKDF2 migration, `sshkey` management,
+rejected passwords/keys, the auth-attempt limit, parallel sessions, an
+interactive session idling for 70 s, loss-free 20 KB output, host-key
+persistence across a reboot, and `sshd.conf` options (port, banner,
+password/root toggles, `MaxSessions`) (needs `ssh` and `ssh-keygen`):
 
 ```bash
 tests/ssh-smoke.sh              # build + run

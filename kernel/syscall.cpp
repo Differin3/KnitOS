@@ -83,6 +83,15 @@ static int user_str_copy(char* dst, size_t cap, const char* src, uint32_t caller
     return 0;
 }
 
+/* Пользовательский fd сокета -> индекс сокета в ядре. Сокеты теперь
+   проходят через fd-таблицу задачи, как файлы/pipe/PTY. */
+static int sock_handle(int fd) {
+    uint8_t ty = 0;
+    int h = -1;
+    if (task_fd_get(fd, &ty, &h) != 0 || ty != TASK_FD_SOCK || h < 0) return -1;
+    return h;
+}
+
 /* Первые три fd = консоль (терминал + зеркало в serial). */
 static int console_write(const char* buf, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) terminal_putchar(buf[i]);
@@ -410,27 +419,45 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             if (s < 0) return s;
             /* Слот в fd-таблице задачи — не допускаем утечку таблицы:
                не смогли зарегистрировать — закрываем сокет и отказываем. */
-            if (task_fd_alloc(TASK_FD_SOCK, s, 0) < 0) {
+            int u = task_fd_alloc(TASK_FD_SOCK, s, 0);
+            if (u < 0) {
                 socket_close(s);
                 return -1;
             }
-            return s;
+            return u;
         }
         case SYS_BIND: {
             struct sockaddr_in addr;
             if (user_copy_in(&addr, (const void*)args->arg2, sizeof(addr), caller_cs, usermax) != 0)
                 return -1;
-            return socket_bind((int)args->arg1, &addr);
+            int s = sock_handle((int)args->arg1);
+            if (s < 0) return -1;
+            return socket_bind(s, &addr);
         }
-        case SYS_LISTEN:
-            return socket_listen((int)args->arg1, (int)args->arg2);
-        case SYS_ACCEPT:
-            return socket_accept((int)args->arg1, (int)args->arg2);
+        case SYS_LISTEN: {
+            int s = sock_handle((int)args->arg1);
+            if (s < 0) return -1;
+            return socket_listen(s, (int)args->arg2);
+        }
+        case SYS_ACCEPT: {
+            int s = sock_handle((int)args->arg1);
+            if (s < 0) return -1;
+            int c = socket_accept(s, (int)args->arg2);
+            if (c < 0) return c;
+            int u = task_fd_alloc(TASK_FD_SOCK, c, 0);
+            if (u < 0) {
+                socket_close(c);
+                return -1;
+            }
+            return u;
+        }
         case SYS_CONNECT: {
             struct sockaddr_in addr;
             if (user_copy_in(&addr, (const void*)args->arg2, sizeof(addr), caller_cs, usermax) != 0)
                 return -1;
-            return socket_connect((int)args->arg1, &addr, (int)args->arg3);
+            int s = sock_handle((int)args->arg1);
+            if (s < 0) return -1;
+            return socket_connect(s, &addr, (int)args->arg3);
         }
         case SYS_SEND: {
             size_t ulen = (size_t)args->arg3;
@@ -443,7 +470,8 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                 if (heap_used) free(kbuf);
                 return -1;
             }
-            int res = socket_send((int)args->arg1, kbuf, ulen);
+            int s = sock_handle((int)args->arg1);
+            int res = (s < 0) ? -1 : socket_send(s, kbuf, ulen);
             if (heap_used) free(kbuf);
             return res;
         }
@@ -454,7 +482,8 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             int heap_used = 0;
             void* kbuf = sys_buf_alloc((uint32_t)ulen, kb, sizeof(kb), &heap_used);
             if (!kbuf) return -1;
-            int res = socket_recv((int)args->arg1, kbuf, ulen, (int)args->arg4);
+            int s = sock_handle((int)args->arg1);
+            int res = (s < 0) ? -1 : socket_recv(s, kbuf, ulen, (int)args->arg4);
             if (res > 0 && user_copy_out((void*)args->arg2, kbuf, (uint32_t)res, caller_cs, usermax) != 0) {
                 if (heap_used) free(kbuf);
                 return -1;
@@ -462,12 +491,10 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             if (heap_used) free(kbuf);
             return res;
         }
-        case SYS_SOCK_CLOSE: {
-            int s = (int)args->arg1;
-            int r = socket_close(s);
-            if (r >= 0) task_fd_forget_handle(TASK_FD_SOCK, s);
-            return r;
-        }
+        case SYS_SOCK_CLOSE:
+            /* Закрывает именно ссылку текущей задачи; сокет умирает,
+               когда его последний владелец (fork/dup2) сделает close. */
+            return task_fd_close((int)args->arg1);
         case SYS_GETUID:
             return task_getuid();
         case SYS_SETUID:
@@ -795,6 +822,17 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                 return -1;
             return user_check_password(name, pw) ? 1 : 0;
         }
+        case SYS_MKDIR: {
+            char path[256];
+            if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
+                return -1;
+            if (caller_cs == USER_CS && task_getuid() != 0) return -1;
+            return vfs_mkdir(path);
+        }
+        case SYS_REAP:
+            return task_reap_child();
+        case SYS_CHILD_COUNT:
+            return task_child_count();
         default:
             return -1;
     }

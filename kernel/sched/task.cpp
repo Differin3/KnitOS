@@ -519,7 +519,8 @@ int task_fork_user(void) {
         t->fds[i] = parent->fds[i];
         uint8_t fty = parent->fds[i].type;
         int fh = parent->fds[i].handle;
-        if (fty == TASK_FD_PIPE_R) pipe_ref(fh, 0);
+        if (fty == TASK_FD_SOCK) socket_ref(fh);
+        else if (fty == TASK_FD_PIPE_R) pipe_ref(fh, 0);
         else if (fty == TASK_FD_PIPE_W) pipe_ref(fh, 1);
         else if (fty == TASK_FD_PTY_M) pty_ref(fh, 1);
         else if (fty == TASK_FD_PTY_S) pty_ref(fh, 0);
@@ -529,6 +530,39 @@ int task_fork_user(void) {
     log_fmt3(LOG_INFO, "sched", "fork_user", "id", (uint32_t)t->id,
              "eip", user_eip, "esp", user_esp);
     return t->id;
+}
+
+/* Число живых (не TASK_ZOMBIE/TASK_UNUSED) детей текущей задачи.
+   Нужно серверам с fork-per-connection: зомби может быть убран
+   автоматически при следующем выделении слота, поэтому счётчик
+   «я сам инкрементировал/декрементировал» может разойтись. */
+int task_child_count(void) {
+    if (!g_sched_ready || !g_current) return -1;
+    int parent = g_current->id;
+    int n = 0;
+    for (int i = 0; i < TASK_MAX; i++) {
+        struct task* c = &g_tasks[i];
+        if (c->state == TASK_UNUSED || c->state == TASK_ZOMBIE) continue;
+        if (c->parent_pid != parent) continue;
+        n++;
+    }
+    return n;
+}
+
+/* Неблокирующий сбор зомби-детей текущей задачи. Возвращает pid
+   убранного ребёнка или 0, если готовых зомби нет. */
+int task_reap_child(void) {
+    if (!g_sched_ready || !g_current) return -1;
+    int parent = g_current->id;
+    for (int i = 0; i < TASK_MAX; i++) {
+        struct task* c = &g_tasks[i];
+        if (c->state != TASK_ZOMBIE) continue;
+        if (c->parent_pid != parent) continue;
+        int cid = c->id;
+        task_slot_clear(c);
+        return cid;
+    }
+    return 0;
 }
 
 int task_wait_child(int pid, int* status_out) {
@@ -828,6 +862,7 @@ int task_fd_alloc(uint8_t type, int handle, const char* path) {
         g_current->fds[i].handle = handle;
         g_current->fds[i].path[0] = 0;
         if (path) task_copy_str(g_current->fds[i].path, sizeof(g_current->fds[i].path), path);
+        if (type == TASK_FD_SOCK && handle >= 0) socket_ref(handle);
         return i;
     }
     return -1;
@@ -838,7 +873,7 @@ int task_fd_close(int fd) {
     struct task_fd* e = &g_current->fds[fd];
     if (e->type == TASK_FD_NONE) return -1;
     if (e->type == TASK_FD_SOCK && e->handle >= 0) {
-        socket_close(e->handle);
+        socket_unref(e->handle);
     } else if (e->type == TASK_FD_FILE && e->handle >= 0) {
         fs_ofile_release(e->handle);
     } else if (e->type == TASK_FD_PIPE_R) {
@@ -877,6 +912,7 @@ void task_fd_close_all(struct task* t) {
     if (!t) return;
     for (int i = 0; i < TASK_FD_MAX; i++) {
         if (t->fds[i].type == TASK_FD_SOCK && t->fds[i].handle >= 0) {
+            socket_unref(t->fds[i].handle);
             t->fds[i].handle = -1;
         } else if (t->fds[i].type == TASK_FD_FILE && t->fds[i].handle >= 0) {
             fs_ofile_release(t->fds[i].handle);
@@ -941,20 +977,15 @@ int task_fd_dup2(int oldfd, int newfd) {
     if (src->type == TASK_FD_NONE) return -1;
     uint8_t ty = src->type;
     int handle = src->handle;
-    if (ty == TASK_FD_PIPE_R) pipe_ref(handle, 0);
+    if (ty == TASK_FD_SOCK) socket_ref(handle);
+    else if (ty == TASK_FD_PIPE_R) pipe_ref(handle, 0);
     else if (ty == TASK_FD_PIPE_W) pipe_ref(handle, 1);
     else if (ty == TASK_FD_PTY_M) pty_ref(handle, 1);
     else if (ty == TASK_FD_PTY_S) pty_ref(handle, 0);
     else return -1;
-    /* Освобождаем старый newfd. Сокеты не закрываем: они не имеют refcount
-       и могут использоваться родителем (fork наследует fd-таблицу). */
-    if (g_current->fds[newfd].type == TASK_FD_SOCK) {
-        g_current->fds[newfd].type = TASK_FD_NONE;
-        g_current->fds[newfd].handle = -1;
-        g_current->fds[newfd].path[0] = 0;
-    } else {
-        task_fd_close(newfd);
-    }
+    /* Освобождаем старый newfd; у сокетов это уменьшает refs, а не рвёт
+       соединение, пока на него есть ссылки из родителя/других процессов. */
+    task_fd_close(newfd);
     g_current->fds[newfd] = *src;
     return newfd;
 }

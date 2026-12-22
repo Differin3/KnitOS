@@ -63,6 +63,9 @@
 #define SYS_SYSINFO     52
 #define SYS_TASK_LIST   53
 #define SYS_AUTH_CHECK  54   /* user_check_password(name, pass) -> 0/1 */
+#define SYS_MKDIR       55   /* mkdir(path), только root из ring3 */
+#define SYS_REAP        56   /* неблокирующий waitpid: pid ребёнка или 0 */
+#define SYS_CHILD_COUNT 57   /* число живых (не-zombie) детей задачи */
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
