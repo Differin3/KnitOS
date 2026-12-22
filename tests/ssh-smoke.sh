@@ -9,6 +9,8 @@
 #   * `sshkey add|list|remove` management and its root-only rule,
 #   * SFTP subsystem: sftp put/get/ls/mkdir/rename/rm/rmdir and scp
 #     upload/download of a 64 KiB file (OpenSSH SFTP mode),
+#   * demo can publish /www/smoke.html and replace /www/index.html, and the
+#     boot httpd (:8080) serves them (plus 404 for a missing file),
 #   * user-shell tools: ls -l, grep, rmdir, date, and nano editing a file
 #     over an interactive PTY (X, Ctrl+O, Ctrl+X, then sftp get),
 #   * the auth attempt limit,
@@ -55,10 +57,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 root, img, logdir, qemu_bin = sys.argv[1:5]
 HOST_SSH_PORT = int(os.environ.get("SSH_TEST_PORT", "2222"))
 HOST_CFG_PORT = int(os.environ.get("SSH_TEST_CFG_PORT", "2223"))
+HOST_HTTP_PORT = int(os.environ.get("SSH_TEST_HTTP_PORT", "18080"))
 PORT = HOST_SSH_PORT
 TMP = tempfile.mkdtemp(prefix="knit-ssh-")
 
@@ -92,6 +97,14 @@ with open(tools_local, "wb") as f:
     f.write(tools_data)
 with open(nano_local, "wb") as f:
     f.write(nano_data)
+www_local = os.path.join(TMP, "www-smoke.html")
+www_index_local = os.path.join(TMP, "www-index.html")
+www_data = b"<!doctype html><html><body><h1>demo-publish-ok</h1></body></html>\n"
+www_index_data = b"<!doctype html><title>KnitOS index</title><p>index-by-demo</p>\n"
+with open(www_local, "wb") as f:
+    f.write(www_data)
+with open(www_index_local, "wb") as f:
+    f.write(www_index_data)
 
 askpass_demo = os.path.join(TMP, "askpass-demo.sh")
 askpass_wrong = os.path.join(TMP, "askpass-wrong.sh")
@@ -112,7 +125,8 @@ cmd = [
     "-device", "ich9-ahci,id=ahci0",
     "-device", "ide-hd,drive=disk0,bus=ahci0.0",
     "-netdev", ("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22,"
-                "hostfwd=tcp:127.0.0.1:%d-:2222") % (HOST_SSH_PORT, HOST_CFG_PORT),
+                "hostfwd=tcp:127.0.0.1:%d-:2222,"
+                "hostfwd=tcp:127.0.0.1:%d-:8080") % (HOST_SSH_PORT, HOST_CFG_PORT, HOST_HTTP_PORT),
     "-device", "virtio-net-pci,netdev=net0",
     "-no-reboot",
 ]
@@ -445,6 +459,44 @@ def main():
     rc, out, err = run_ssh("demo", "rm /home/demo/scp_put.bin", extra=KEY_OPTS)
     check("cleanup scp file", rc == 0, "rc=%d err=%r" % (rc, err[-200:]))
     time.sleep(1.0)
+
+    # ---- /www publishing + boot httpd static serving ----
+    print("== /www publishing (demo) + httpd serving")
+    www_script = ("put %s /www/smoke.html\n"
+                  "put %s /www/index.html\n") % (www_local, www_index_local)
+    rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                              www_script.encode(), timeout=90)
+    check("demo writes /www/smoke.html and replaces index.html", rc == 0,
+          "rc=%d err=%r" % (rc, err[-300:]))
+
+    def fetch(path, tries=12):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        last = None
+        for _ in range(tries):
+            try:
+                with opener.open("http://127.0.0.1:%d%s" % (HOST_HTTP_PORT, path),
+                                 timeout=10) as r:
+                    return r.status, r.read(), r.headers.get("Content-Type", "")
+            except urllib.error.HTTPError as e:
+                try:
+                    body = e.read()
+                except Exception:
+                    body = b""
+                return e.code, body, e.headers.get("Content-Type", "") if e.headers else ""
+            except Exception as e:
+                last = e
+                time.sleep(0.5)
+        return 0, b"", repr(last)
+
+    status, body, ctype = fetch("/smoke.html")
+    check("httpd serves /www/smoke.html", status == 200 and body == www_data and "text/html" in ctype,
+          "status=%r body=%r ctype=%r" % (status, body[:120], ctype))
+    status, body, ctype = fetch("/")
+    check("httpd serves /www/index.html at /", status == 200 and body == www_index_data,
+          "status=%r body=%r" % (status, body[:120]))
+    status, body, ctype = fetch("/definitely-missing.html")
+    check("httpd returns 404 for missing file", status == 404, "status=%r" % status)
+    time.sleep(0.5)
 
     # ---- user shell tools: ls -l, grep, rmdir, date, nano ----
     print("== user shell tools (ls -l, grep, rmdir, date, nano)")

@@ -987,6 +987,36 @@ int fs_fsck(bool repair) {
 
 int fs_check_integrity(void) { return fs_fsck(false); }
 
+/* Каталог /www по умолчанию принадлежит root (0755), но публиковать
+   страницы должен уметь обычный пользователь demo (uid/gid 1000): boot-
+   сервис httpd тоже запускается с uid 1000. Меняем владельца только у
+   дефолтного состояния (root + стандартные права), чтобы не затирать
+   осознанно выставленные права. */
+static void fs_fix_www_permissions(void) {
+    if (!fs_initialized) return;
+    int changed = 0;
+    int idx = fs_lookup_index("/www", false);
+    if (idx >= 0 && (inodes[idx].flags & FS_FLAG_DIRECTORY) &&
+        inodes[idx].uid == 0 && inodes[idx].mode == FS_MODE_DIR) {
+        inodes[idx].uid = 1000;
+        inodes[idx].gid = 1000;
+        inodes[idx].ctime = fs_now();
+        changed = 1;
+    }
+    int fi = fs_lookup_index("/www/index.html", false);
+    if (fi >= 0 && !(inodes[fi].flags & FS_FLAG_DIRECTORY) &&
+        inodes[fi].uid == 0 && inodes[fi].mode == FS_MODE_FILE) {
+        inodes[fi].uid = 1000;
+        inodes[fi].gid = 1000;
+        inodes[fi].ctime = fs_now();
+        changed = 1;
+    }
+    if (changed) {
+        (void)fs_persist_meta();
+        log_msg(LOG_INFO, "fs", "www chown 1000");
+    }
+}
+
 int fs_init(int disk_id) {
     if (disk_id >= 0 && disk_select(disk_id) != 0) return -1;
     if (fs_initialized) return 0;
@@ -1062,6 +1092,7 @@ int fs_init(int disk_id) {
         fs_create_dir("/tmp");
         fs_create_dir("/www");
         fs_create_dir("/var");
+        fs_fix_www_permissions();
         log_msg(LOG_INFO, "fs", "init ok (new v3)");
         return 0;
     }
@@ -1079,6 +1110,7 @@ int fs_init(int disk_id) {
         if (inodes[i].size_bytes > cap) inodes[i].size_bytes = cap;
     }
     (void)fs_fsck(true);
+    fs_fix_www_permissions();
     log_msg(LOG_INFO, "fs", "init ok");
     return 0;
 }

@@ -528,9 +528,9 @@ static void boot_register_services(void) {
     service_register("sshd", "SSHv2 server :22",
                      (const uint8_t*)user_sshd_start,
                      (size_t)(user_sshd_end - user_sshd_start), 0, 1, 1);
-    service_register("httpd", "HTTP server :8080",
+    service_register("httpd", "HTTP server :8080 (/www)",
                      (const uint8_t*)user_httpd_start,
-                     (size_t)(user_httpd_end - user_httpd_start), 1000, 0, 1);
+                     (size_t)(user_httpd_end - user_httpd_start), 1000, 1, 1);
     service_register("ksshd", "legacy KnitOS shell server :2200",
                      (const uint8_t*)user_ksshd_start,
                      (size_t)(user_ksshd_end - user_ksshd_start), 0, 0, 1);

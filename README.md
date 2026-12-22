@@ -68,7 +68,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - UDP, TCP (connections + retransmit timers)
 - DHCP client, DNS resolver
 - Sockets API + TCP/UDP echo servers
-- HTTP/1.1 server (`/www`, Keep-Alive) & client
+- HTTP/1.1 server (`/www`, Keep-Alive) & client; boot service `httpd` (:8080) serves `/www` static files, and `/www` is writable by `demo` (SFTP/`nano`)
 - SSHv2 server `sshd` on `:22` — curve25519-sha256 + strict KEX, Ed25519 host key, chacha20-poly1305, password (PBKDF2) and `ssh-ed25519` public-key auth, parallel sessions (fork per connection, `MaxSessions`), `/etc/ssh/sshd.conf`, `sshkey` key management, SFTP subsystem (`sftp` / `scp` in SFTP mode)
 - `ping`, `traceroute`, `tcpdump`, `ifconfig`
 
@@ -271,7 +271,8 @@ tests/ci-smoke.sh --skip-build # reuse the existing myos.iso
 networking and checks the SSHv2 server with the host OpenSSH client: password
 and public-key auth, legacy FNV→PBKDF2 migration, `sshkey` management,
 rejected passwords/keys, the auth-attempt limit, parallel sessions, 64 KiB
-`sftp`/`scp` transfers and remote file operations, user-shell tools (`ls -l`,
+`sftp`/`scp` transfers and remote file operations, publishing `/www` as `demo`
+and fetching it from the boot `httpd` on :8080, user-shell tools (`ls -l`,
 `grep`, `rmdir`, `date`, interactive `nano` edit/save through a PTY), an
 interactive session idling for 70 s, loss-free 20 KB output, host-key
 persistence across a reboot, and `sshd.conf` options (port, banner,
