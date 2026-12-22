@@ -487,6 +487,7 @@ static void boot_populate_user_bins(void) {
     extern char user_sshd_start[], user_sshd_end[];
     extern char user_httpd_start[], user_httpd_end[];
     extern char user_ftop_start[], user_ftop_end[];
+    extern char user_sectest_start[], user_sectest_end[];
     static const struct {
         const char* path;
         char* start;
@@ -503,6 +504,7 @@ static void boot_populate_user_bins(void) {
         { "/tmp/sshd.elf",      user_sshd_start,    user_sshd_end },
         { "/tmp/httpd.elf",     user_httpd_start,   user_httpd_end },
         { "/tmp/ftop.elf",      user_ftop_start,    user_ftop_end },
+        { "/tmp/sectest.elf",   user_sectest_start, user_sectest_end },
     };
     for (unsigned i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
         size_t sz = (size_t)(bins[i].end - bins[i].start);
@@ -986,6 +988,10 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
     #define shell_history_has_draft cur_session()->hhas
     #define g_login_user        cur_session()->login
 
+    /* Команда выполняется по запросу из user-space (SYS_KCMD): интерактивный
+       ввод с клавиатуры запрещён, иначе консольный shell зависнет в ожидании. */
+    bool in_kcmd = false;
+
     auto refresh_status_line = [&]() {
         char mid[96];
         size_t m = 0;
@@ -1090,6 +1096,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
     
     // Функция подтверждения действия
     auto confirm_action = [&](const char* action_name) -> bool {
+        if (in_kcmd) return false;
         terminal_writestring("\nAre you sure you want to ");
         terminal_writestring(action_name);
         terminal_writestring("? (yes/no): ");
@@ -1124,6 +1131,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
     auto read_line = [&](char* out, size_t cap) -> bool {
         size_t len = 0;
         out[0] = 0;
+        if (in_kcmd) return false;   /* неинтерактивный режим: ввод недоступен */
         bool full = false;
         for (;;) {
             char c = poll_key();
@@ -1157,6 +1165,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
     auto read_password = [&](char* out, size_t cap) -> bool {
         size_t len = 0;
         out[0] = 0;
+        if (in_kcmd) return false;
         for (;;) {
             char c = poll_key();
             if (c == '\n') break;
@@ -1253,7 +1262,6 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
     };
     
     bool cmd_handled = true;
-    bool in_kcmd = false;
     auto process_command = [&](const char* cmd, size_t len) {
         cmd_handled = true;
         while (len && cmd[len-1]==' ') len--;
@@ -1286,6 +1294,26 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
         const char* cmd_name = argv[0];
         size_t cmd_name_len = 0;
         while (cmd_name[cmd_name_len]) cmd_name_len++;
+
+        /* Команда пришла из user-space (SYS_KCMD): нельзя менять консольную
+           сессию, перезагружать/выключать машину и запускать интерактивные
+           команды — их ввода нет, а консольный shell должен остаться жив. */
+        if (in_kcmd) {
+            static const char* const kcmd_denied[] = {
+                "login", "logout", "su", "sessions", "session", "newsession",
+                "reboot", "shutdown", "poweroff", "tcpdump"
+            };
+            for (unsigned di = 0; di < sizeof(kcmd_denied) / sizeof(kcmd_denied[0]); di++) {
+                const char* d = kcmd_denied[di];
+                size_t dl = strlen(d);
+                if (cmd_name_len == dl && strncmp(cmd_name, d, dl) == 0) {
+                    terminal_writestring("\nnot available over SYS_KCMD: ");
+                    terminal_writestring(cmd_name);
+                    flush_line();
+                    return;
+                }
+            }
+        }
         
         // Команда help (и ?)
         if ((cmd_name_len==4 && cmd_name[0]=='h'&&cmd_name[1]=='e'&&cmd_name[2]=='l'&&cmd_name[3]=='p') ||
@@ -1713,6 +1741,12 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
         // Команда passwd - сменить пароль
         if (cmd_name_len==6 && strncmp(cmd_name, "passwd", 6) == 0) {
             const char* target = g_login_user[0] ? g_login_user : "root";
+            if (in_kcmd) {
+                /* Из user-space цель по умолчанию — сам вызывающий, а не
+                   пользователь консольной сессии. */
+                const struct user_record* me = user_by_uid(fs_current_uid());
+                if (me) target = me->name;
+            }
             if (argc >= 2) {
                 if (fs_current_uid() != 0 && strcmp(argv[1], target) != 0) {
                     terminal_writestring("\npasswd: permission denied"); flush_line(); return;
@@ -2071,7 +2105,9 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             }
         }
 
-        // Команда nano
+        // Команда nano (из user-space не поддерживается: нужен живой ввод)
+        if (in_kcmd && len >= 4 && cmd[0]=='n'&&cmd[1]=='a'&&cmd[2]=='n'&&cmd[3]=='o' &&
+            (len == 4 || cmd[4]==' ')) { cmd_handled = false; return; }
         const char pref_nano[] = "nano ";
         if (len >= 6) {
             bool ok = true;
@@ -2511,6 +2547,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             extern char user_ksshd_start[], user_ksshd_end[];
             extern char user_sshd_start[], user_sshd_end[];
             extern char user_ftop_start[], user_ftop_end[];
+            extern char user_sectest_start[], user_sectest_end[];
             const char* arg = cmd + 7;
             const char* which = 0;
             char* start = 0;
@@ -2544,9 +2581,12 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             } else if (alen >= 4 && arg[0]=='f'&&arg[1]=='t'&&arg[2]=='o'&&arg[3]=='p') {
                 which = "ftop";
                 start = user_ftop_start; end = user_ftop_end; name = "ftop";
+            } else if (alen >= 7 && arg[0]=='s'&&arg[1]=='e'&&arg[2]=='c'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') {
+                which = "sectest";
+                start = user_sectest_start; end = user_sectest_end; name = "sectest";
             }
             if (!which) {
-                terminal_writestring("\nUsage: runelf hello|demo2|demo3|launcher|argtest|httpd|ksshd|sshd|ftop");
+                terminal_writestring("\nUsage: runelf hello|demo2|demo3|launcher|argtest|httpd|ksshd|sshd|ftop|sectest");
                 flush_line(); return;
             }
             size_t sz = (size_t)(end - start);
@@ -4839,17 +4879,36 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
            выполняем тем же обработчиком, вывод захватываем в буфер. */
         {
             char kc[256];
-            if (kernel_kcmd_take(kc, sizeof(kc))) {
+            uint32_t kgen = 0;
+            if (kernel_kcmd_take(kc, sizeof(kc), &kgen)) {
+                /* Команду выполняем от имени запросившей задачи: права
+                   проверяются по uid/gid вызывающего, а не консольной сессии. */
+                uint16_t req_uid = kernel_kcmd_req_uid();
+                uint16_t req_gid = kernel_kcmd_req_gid();
+                uint16_t save_uid = task_getuid();
+                uint16_t save_gid = task_getgid();
+
                 in_kcmd = true;
                 terminal_capture_begin(kernel_kcmd_resp(), kernel_kcmd_resp_cap());
+                task_setuid_force(req_uid);
+                task_setgid_force(req_gid);
+                fs_set_current_uid(req_uid);
+                fs_set_current_gid(req_gid);
+
                 process_command(kc, strlen(kc));
+
+                task_setuid_force(save_uid);
+                task_setgid_force(save_gid);
+                fs_set_current_uid(save_uid);
+                fs_set_current_gid(save_gid);
+
                 size_t rl = terminal_capture_end();
                 in_kcmd = false;
                 /* Если команда не распознана — сообщаем user-space, чтобы он
                    попробовал exec'нуть внешнее приложение, а не печатал
                    «Unknown command». */
-                if (!cmd_handled) kernel_kcmd_reply_notfound();
-                else kernel_kcmd_reply(rl);
+                if (!cmd_handled) kernel_kcmd_reply_notfound(kgen);
+                else kernel_kcmd_reply(kgen, rl);
                 /* Восстановить приглашение (захваченный вывод не рисовался). */
                 prompt_row = terminal_get_row();
                 line_len = 0;

@@ -131,6 +131,27 @@ int ramfs_write(const char* path, const void* data, size_t size) {
     return 0;
 }
 
+int ramfs_read_at(const char* path, uint32_t offset, void* buf, size_t size) {
+    int idx = ramfs_lookup(path, true);
+    if (idx < 0 || nodes[idx].is_dir) return -1;
+    if (offset >= nodes[idx].size) return 0;
+    size_t avail = nodes[idx].size - offset;
+    if (size > avail) size = avail;
+    memcpy(buf, nodes[idx].data + offset, size);
+    return (int)size;
+}
+
+int ramfs_write_at(const char* path, uint32_t offset, const void* data, size_t size) {
+    int idx = ramfs_lookup(path, true);
+    if (idx < 0 || nodes[idx].is_dir) return -1;
+    if (offset > RAMFS_FILE_MAX || size > (size_t)(RAMFS_FILE_MAX - offset)) return -1;
+    if (size) memcpy(nodes[idx].data + offset, data, size);
+    uint32_t end = offset + (uint32_t)size;
+    if (end > nodes[idx].size) nodes[idx].size = end;
+    nodes[idx].mtime = fs_now();
+    return (int)size;
+}
+
 int ramfs_list(const char* path, char* buf, size_t size) {
     int dir = ramfs_lookup(path, true);
     if (dir < 0 || !nodes[dir].is_dir || !buf || size == 0) return -1;

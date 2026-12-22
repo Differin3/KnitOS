@@ -69,6 +69,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - DHCP-клиент, DNS-резолвер
 - Sockets API + TCP/UDP echo-серверы
 - HTTP/1.1 сервер (`/www`, Keep-Alive) и клиент
+- SSHv2-сервер `sshd` на `:22` — curve25519-sha256 + strict KEX, Ed25519-ключ хоста, chacha20-poly1305, пароль (PBKDF2) и открытый ключ `ssh-ed25519`
 - `ping`, `traceroute`, `tcpdump`, `ifconfig`
 
 **Пользователи, безопасность и оболочка**
@@ -172,7 +173,10 @@ KnitOS login: _
 | `root`  | 0    | *(пустой — нажать Enter)* |
 | `demo`  | 1000 | `demo` |
 
-Пароль root можно задать командой `passwd root`. После входа приглашение показывает текущего пользователя:
+Пароль root можно задать командой `passwd root`. Учтите, что SSH-сервер не
+принимает пустые пароли по сети, поэтому `root` сможет войти по SSH только
+после задания пароля (или после добавления ключа `ssh-ed25519` в
+`/root/.ssh/authorized_keys`; см. [docs/SSH.md](docs/SSH.md)). После входа приглашение показывает текущего пользователя:
 
 ```
 root > _
@@ -252,6 +256,28 @@ make check                          # проверка kernel.bin + myos.iso
 
 Собранный `myos.iso` выгружается как артефакт workflow.
 
+CI также **загружает ISO в QEMU** (без экрана, serial через stdio) и запускает
+[`tests/ci-smoke.sh`](tests/ci-smoke.sh): вход по serial-консоли, проверка shell,
+`autotest vga` / `autotest fs`, границы прав по uid (`runelf sectest`: проверки
+ring3 → ring0) и проверка пароля (PBKDF2):
+
+```bash
+tests/ci-smoke.sh              # сборка + прогон (нужны qemu-system-i386, python3)
+tests/ci-smoke.sh --skip-build # использовать уже собранный myos.iso
+```
+
+[`tests/ssh-smoke.sh`](tests/ssh-smoke.sh) поднимает тот же ISO с user-mode
+сетью и проверяет SSHv2-сервер хост-клиентом OpenSSH: вход по паролю и по
+открытому ключу, отказ неверным паролям/ключам, лимит попыток
+аутентификации, интерактивную сессию после 70 с простоя, целостность вывода
+~20 КБ и сохранение ключа хоста после перезагрузки (нужны `ssh` и
+`ssh-keygen`):
+
+```bash
+tests/ssh-smoke.sh              # сборка + прогон
+tests/ssh-smoke.sh --skip-build # использовать уже собранный myos.iso
+```
+
 В Windows есть сквозной автотест (QEMU → serial → `autotest network` → HTTP):
 
 ```bat
@@ -266,6 +292,7 @@ tests\auto-test.bat
 - [Kernel API](docs/KERNEL_API.md)
 - [Syscall API](docs/SYSCALL_API.md)
 - [Network tests](docs/NETWORK_TESTS.md)
+- [SSH-сервер](docs/SSH.md)
 
 ## Лицензия
 

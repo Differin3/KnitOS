@@ -69,6 +69,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - DHCP client, DNS resolver
 - Sockets API + TCP/UDP echo servers
 - HTTP/1.1 server (`/www`, Keep-Alive) & client
+- SSHv2 server `sshd` on `:22` — curve25519-sha256 + strict KEX, Ed25519 host key, chacha20-poly1305, password (PBKDF2) and `ssh-ed25519` public-key auth
 - `ping`, `traceroute`, `tcpdump`, `ifconfig`
 
 **Users, security & shell**
@@ -172,7 +173,10 @@ KnitOS login: _
 | `root`  | 0   | *(empty — press Enter)* |
 | `demo`  | 1000| `demo` |
 
-Set a root password any time with `passwd root`. After login the prompt shows the current user:
+Set a root password any time with `passwd root`. Note that the SSH server
+rejects empty passwords over the network, so `root` can log in over SSH only
+after a password is set (or an `ssh-ed25519` key is added to
+`/root/.ssh/authorized_keys`; see [docs/SSH.md](docs/SSH.md)). After login the prompt shows the current user:
 
 ```
 root > _
@@ -252,6 +256,27 @@ make check                          # verify kernel.bin + myos.iso
 
 The built `myos.iso` is uploaded as a workflow artifact.
 
+CI also **boots the ISO in QEMU** (headless, serial on stdio) and runs
+[`tests/ci-smoke.sh`](tests/ci-smoke.sh): it logs in over the serial console, checks
+the shell, the in-guest `autotest vga` / `autotest fs`, the uid permission boundary
+(`runelf sectest`: ring3 → ring0 checks), and password verification (PBKDF2):
+
+```bash
+tests/ci-smoke.sh              # build + run (needs qemu-system-i386, python3)
+tests/ci-smoke.sh --skip-build # reuse the existing myos.iso
+```
+
+[`tests/ssh-smoke.sh`](tests/ssh-smoke.sh) boots the same ISO with user-mode
+networking and checks the SSHv2 server with the host OpenSSH client: password
+and public-key auth, rejected passwords/keys, the auth-attempt limit, an
+interactive session idling for 70 s, loss-free 20 KB output, and host-key
+persistence across a reboot (needs `ssh` and `ssh-keygen`):
+
+```bash
+tests/ssh-smoke.sh              # build + run
+tests/ssh-smoke.sh --skip-build # reuse the existing myos.iso
+```
+
 On Windows there is a scripted end-to-end test (QEMU → serial → `autotest network` → HTTP):
 
 ```bat
@@ -266,6 +291,7 @@ Logs: `logs/auto-test.log`, `logs/qemu-serial.log`. See [docs/NETWORK_TESTS.md](
 - [Kernel API](docs/KERNEL_API.md)
 - [Syscall API](docs/SYSCALL_API.md)
 - [Network tests](docs/NETWORK_TESTS.md)
+- [SSH server](docs/SSH.md)
 
 ## License
 

@@ -8,7 +8,7 @@
 #define UNAME_MAX    32
 #define UHOME_MAX    64
 #define USHELL_MAX   32
-#define UHASH_LEN    17    /* 8 hex salt + '|' + 8 hex hash + NUL */
+#define UHASH_LEN    192   /* name|salt(32 hex)|iterations|hash(64 hex) + NUL с запасом */
 
 #define GNAME_MAX    32
 #define GMAX_GROUPS  16

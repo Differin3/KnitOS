@@ -814,6 +814,12 @@ int task_setuid_pid(int pid, uint16_t uid) {
     return 0;
 }
 
+int task_getuid_pid(int pid) {
+    struct task* t = task_find_by_id_n(pid);
+    if (!t) return -1;
+    return (int)t->uid;
+}
+
 int task_fd_alloc(uint8_t type, int handle, const char* path) {
     if (!g_current) return -1;
     for (int i = 0; i < TASK_FD_MAX; i++) {
@@ -848,6 +854,23 @@ int task_fd_close(int fd) {
     e->handle = -1;
     e->path[0] = 0;
     return 0;
+}
+
+/* Освободить записи fd-таблицы задачи, ссылающиеся на внешний handle
+   (например, сокет), не закрывая сам ресурс. Нужно после socket_close(). */
+int task_fd_forget_handle(uint8_t type, int handle) {
+    if (!g_current) return -1;
+    int n = 0;
+    for (int i = 0; i < TASK_FD_MAX; i++) {
+        struct task_fd* e = &g_current->fds[i];
+        if (e->type == type && e->handle == handle) {
+            e->type = TASK_FD_NONE;
+            e->handle = -1;
+            e->path[0] = 0;
+            n++;
+        }
+    }
+    return n;
 }
 
 void task_fd_close_all(struct task* t) {

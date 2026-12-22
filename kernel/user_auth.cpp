@@ -3,6 +3,8 @@
 #include "string.h"
 #include "drivers/timer/pit.h"
 #include "serial_log.h"
+#include "crypto/sha256.h"
+#include "crypto/rng.h"
 #include <stddef.h>
 
 #define PASSWD_PATH "/etc/passwd"
@@ -15,32 +17,75 @@ static struct group_record g_groups[GMAX_GROUPS];
 static int g_group_count = 0;
 #define GROUP_PATH "/etc/group"
 
-/* Теневая база: строки "name:salt|hash", линейно в памяти. */
-#define SHADOW_BUF 4096
+/* Теневая база: строки "name|salt_hex|iterations|hash_hex", линейно в памяти.
+   Пароль хранится как PBKDF2-HMAC-SHA256 (32-байтный хеш, 128-битная соль).
+   Встречающиеся строки старого формата "name|salt8|fnv8" ещё принимаются. */
+#define SHADOW_BUF 8192
 static char g_shadow[SHADOW_BUF];
 static size_t g_shadow_len = 0;
 
+#define PW_SALT_BYTES   16
+#define PW_HASH_BYTES   32
+#define PW_SALT_HEX     (PW_SALT_BYTES * 2)
+#define PW_HASH_HEX     (PW_HASH_BYTES * 2)
+#define PBKDF2_ITERS    60000u
+
 /* ---- мелкие helper'ы ---- */
 
-static void hex8(uint32_t v, char* out) {
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void hex_encode(const uint8_t* in, size_t n, char* out) {
     static const char hx[] = "0123456789abcdef";
-    for (int i = 7; i >= 0; i--) {
-        out[i] = hx[v & 0xF];
-        v >>= 4;
+    for (size_t i = 0; i < n; i++) {
+        out[2 * i]     = hx[in[i] >> 4];
+        out[2 * i + 1] = hx[in[i] & 0x0F];
     }
-    out[8] = 0;
+    out[2 * n] = 0;
 }
 
-/* Псевдослучайная соль из таймера + счётчика. */
+static int hex_decode(const char* in, size_t n, uint8_t* out, size_t out_cap) {
+    if ((n & 1u) != 0 || n / 2 > out_cap) return -1;
+    for (size_t i = 0; i < n / 2; i++) {
+        int hi = hexval(in[2 * i]);
+        int lo = hexval(in[2 * i + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return (int)(n / 2);
+}
+
+/* Криптографически стойкая соль из CSPRNG ядра. */
 static void gen_salt(char* out) {
-    static uint32_t counter = 0;
-    uint32_t a = timer_ms() ^ (counter++ * 2654435761u);
-    a ^= (a >> 13) * 2654435761u;
-    hex8(a, out);
+    uint8_t s[PW_SALT_BYTES];
+    rng_bytes(s, sizeof(s));
+    hex_encode(s, sizeof(s), out);
 }
 
-static uint32_t hash_password(const char* salt, const char* password) {
-    /* FNV-1a по соли, затем по паролю. */
+static void hash_password(const char* salt_hex, const char* password,
+                          uint32_t iters, char* out_hex) {
+    uint8_t salt[PW_SALT_BYTES];
+    uint8_t h[PW_HASH_BYTES];
+    int sl = hex_decode(salt_hex, PW_SALT_HEX, salt, sizeof(salt));
+    if (sl <= 0) sl = hex_decode(salt_hex, strlen(salt_hex), salt, sizeof(salt));
+    if (sl < 0) { memset(salt, 0, sizeof(salt)); sl = 0; }
+    pbkdf2_hmac_sha256(password, strlen(password), salt, (size_t)sl, iters, h);
+    hex_encode(h, sizeof(h), out_hex);
+}
+
+/* Сравнение за постоянное время (не даём таймингам утечь совпадение). */
+static bool ct_equal(const char* a, const char* b, size_t n) {
+    unsigned char d = 0;
+    for (size_t i = 0; i < n; i++) d |= (unsigned char)(a[i] ^ b[i]);
+    return d == 0;
+}
+
+/* Устаревший FNV-1a 32 бита — только для чтения старых записей shadow. */
+static uint32_t fnv_password(const char* salt, const char* password) {
     uint32_t h = 2166136261u;
     size_t i = 0;
     while (salt[i]) { h ^= (uint32_t)(uint8_t)salt[i++]; h *= 16777619u; }
@@ -49,18 +94,22 @@ static uint32_t hash_password(const char* salt, const char* password) {
     return h;
 }
 
-/* Соберём строку: name|salt|hash */
-static size_t shadow_line(const char* name, const char* salt, uint32_t hash,
-                          char* out, size_t cap) {
+/* Соберём строку: name|salt_hex|iterations|hash_hex */
+static size_t shadow_line(const char* name, const char* salt_hex, uint32_t iters,
+                          const char* hash_hex, char* out, size_t cap) {
     size_t o = 0;
-    char hs[9];
-    hex8(hash, hs);
-    size_t i;
-    for (i = 0; name[i] && o + 1 < cap; i++) out[o++] = name[i];
-    if (o + 1 < cap) out[o++] = '|';
-    for (i = 0; salt[i] && o + 1 < cap; i++) out[o++] = salt[i];
-    if (o + 1 < cap) out[o++] = '|';
-    for (i = 0; hs[i] && o + 1 < cap; i++) out[o++] = hs[i];
+    char its[12];
+    int it = 0;
+    uint32_t v = iters ? iters : 1;
+    while (v && it < 11) { its[it++] = (char)('0' + v % 10); v /= 10; }
+    char its_rev[12];
+    for (int k = 0; k < it; k++) its_rev[k] = its[it - 1 - k];
+    its_rev[it] = 0;
+    const char* parts[4] = { name, salt_hex, its_rev, hash_hex };
+    for (int p = 0; p < 4; p++) {
+        if (p) { if (o + 1 < cap) out[o++] = '|'; }
+        for (size_t i = 0; parts[p][i] && o + 1 < cap; i++) out[o++] = parts[p][i];
+    }
     if (o < cap) out[o] = 0;
     return o;
 }
@@ -241,11 +290,12 @@ static void write_shadow_file(void) {
 int user_set_password(const char* name, const char* password) {
     const struct user_record* u = user_by_name(name);
     if (!u) return -1;
-    char salt[9];
+    char salt[PW_SALT_HEX + 1];
     gen_salt(salt);
-    uint32_t h = hash_password(salt, password);
-    char line[UHASH_LEN + 48];
-    size_t ll = shadow_line(name, salt, h, line, sizeof(line));
+    char hash[PW_HASH_HEX + 1];
+    hash_password(salt, password, PBKDF2_ITERS, hash);
+    char line[UHASH_LEN];
+    size_t ll = shadow_line(name, salt, PBKDF2_ITERS, hash, line, sizeof(line));
 
     /* Заменить или дописать строку в g_shadow. */
     static char tmp[SHADOW_BUF];
@@ -290,29 +340,61 @@ bool user_check_password(const char* name, const char* password) {
            иначе это обход авторизации любым паролем. */
         return (password == 0 || password[0] == 0);
     }
-    /* line = name|salt|hash — пропускаем name| */
+    if (!password) password = "";
+    /* line = name|salt|iterations|hash (новый) или name|salt|hash (старый) */
     size_t p = 0;
     while (line[p] && line[p] != '|') p++;
     if (line[p] != '|') return false;
     p++;
-    char salt[9];
-    size_t i = 0;
-    while (line[p] && line[p] != '|' && i < 8) salt[i++] = line[p++];
-    salt[i] = 0;
-    if (line[p] != '|') return false;
+
+    size_t s0 = p;
+    while (line[p] && line[p] != '|' && line[p] != '\n') p++;
+    size_t sl = p - s0;
+    if (line[p] != '|' || sl == 0 || sl > 64) return false;
+    char salt[65];
+    for (size_t i = 0; i < sl; i++) salt[i] = line[s0 + i];
+    salt[sl] = 0;
     p++;
-    char hash_hex[9];
-    size_t h = 0;
-    while (line[p] && line[p] != '|' && line[p] != '\n' && h < 8) hash_hex[h++] = line[p++];
-    if (h == 0) return false;
-    hash_hex[h] = 0;
-    uint32_t want = 0;
-    for (size_t k = 0; k < h; k++) {
-        char c = hash_hex[k];
-        want = (want << 4) | (uint32_t)(c <= '9' ? c - '0' : 10 + (c | 32) - 'a');
+
+    size_t f0 = p;
+    while (line[p] && line[p] != '|' && line[p] != '\n') p++;
+    size_t fl = p - f0;
+    char field[80];
+    if (fl == 0 || fl >= sizeof(field)) return false;
+    for (size_t i = 0; i < fl; i++) field[i] = line[f0 + i];
+    field[fl] = 0;
+
+    if (line[p] == '|') {
+        /* Новый формат: iterations | PBKDF2-хеш (64 hex). */
+        uint32_t iters = 0;
+        for (size_t i = 0; i < fl; i++) {
+            if (field[i] < '0' || field[i] > '9') return false;
+            iters = iters * 10u + (uint32_t)(field[i] - '0');
+            if (iters > 10000000u) return false;
+        }
+        if (iters < 1000u) return false;
+        p++;
+        size_t h0 = p;
+        while (line[p] && line[p] != '\n' && line[p] != '|') p++;
+        size_t hl = p - h0;
+        if (hl != PW_HASH_HEX) return false;
+        char want[PW_HASH_HEX + 1];
+        for (size_t i = 0; i < hl; i++) want[i] = line[h0 + i];
+        want[hl] = 0;
+        char got[PW_HASH_HEX + 1];
+        hash_password(salt, password, iters, got);
+        return ct_equal(got, want, PW_HASH_HEX);
     }
-    uint32_t got = hash_password(salt, password);
-    return got == want;
+
+    /* Старый формат: 8-hex FNV-1a. Только проверка, новые пароли — PBKDF2. */
+    if (fl != 8) return false;
+    uint32_t want = 0;
+    for (size_t i = 0; i < 8; i++) {
+        int hv = hexval(field[i]);
+        if (hv < 0) return false;
+        want = (want << 4) | (uint32_t)hv;
+    }
+    return fnv_password(salt, password) == want;
 }
 
 static void create_default_users(void) {
@@ -329,11 +411,12 @@ static void create_default_users(void) {
     fs_write(PASSWD_PATH, pw, n);
 
     /* demo с паролем "demo" */
-    char salt[9];
+    char salt[PW_SALT_HEX + 1];
     gen_salt(salt);
-    uint32_t h = hash_password(salt, "demo");
-    char line[UHASH_LEN + 48];
-    size_t ll = shadow_line("demo", salt, h, line, sizeof(line));
+    char hash[PW_HASH_HEX + 1];
+    hash_password(salt, "demo", PBKDF2_ITERS, hash);
+    char line[UHASH_LEN];
+    size_t ll = shadow_line("demo", salt, PBKDF2_ITERS, hash, line, sizeof(line));
     static char sh[SHADOW_BUF];
     size_t sn = 0;
     memcpy(sh + sn, line, ll); sn += ll;

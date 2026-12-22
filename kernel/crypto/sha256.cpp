@@ -118,3 +118,28 @@ void hmac_sha256(const void* key, size_t key_len,
     sha256_update(&ctx, inner, SHA256_DIGEST_SIZE);
     sha256_final(&ctx, out);
 }
+
+void pbkdf2_hmac_sha256(const void* password, size_t password_len,
+                        const uint8_t* salt, size_t salt_len,
+                        uint32_t iterations,
+                        uint8_t out[SHA256_DIGEST_SIZE]) {
+    if (iterations == 0) iterations = 1;
+    /* U1 = HMAC(P, S || INT(1)), затем U_i = HMAC(P, U_{i-1}); T = U1 ^ ... ^ Uc.
+       Нужен ровно один 32-байтный блок (dkLen = hLen). */
+    uint8_t msg[250];   /* salt_len <= 240 */
+    uint8_t u[SHA256_DIGEST_SIZE];
+    uint8_t t[SHA256_DIGEST_SIZE];
+    if (salt_len > sizeof(msg) - 4) salt_len = sizeof(msg) - 4;
+    memcpy(msg, salt, salt_len);
+    msg[salt_len + 0] = 0;
+    msg[salt_len + 1] = 0;
+    msg[salt_len + 2] = 0;
+    msg[salt_len + 3] = 1;
+    hmac_sha256(password, password_len, msg, salt_len + 4, u);
+    memcpy(t, u, sizeof(t));
+    for (uint32_t i = 1; i < iterations; i++) {
+        hmac_sha256(password, password_len, u, sizeof(u), u);
+        for (int j = 0; j < SHA256_DIGEST_SIZE; j++) t[j] ^= u[j];
+    }
+    memcpy(out, t, SHA256_DIGEST_SIZE);
+}

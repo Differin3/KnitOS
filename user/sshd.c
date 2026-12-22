@@ -1,13 +1,30 @@
 // M6: SSHv2 server (RFC 4253 transport, 4252 userauth, 4254 connection).
 //
-// Algorithms: kex=curve25519-sha256, hostkey=ssh-ed25519,
+// Algorithms: kex=curve25519-sha256 (+ strict-kex), hostkey=ssh-ed25519,
 //             cipher=chacha20-poly1305@openssh.com, compression=none.
 //
-// Auth: "none" is accepted for any user. Runs a PTY-backed shell.
+// Auth: "password" verified against /etc/shadow (PBKDF2-HMAC-SHA256) in the
+//       kernel, and "publickey" (ssh-ed25519) against
+//       <home>/.ssh/authorized_keys (see docs/SSH.md).
+//       "none" is not accepted. Runs a PTY-backed shell or `sh -c <cmd>`.
+//
+// Host key: random Ed25519 seed persisted in /etc/ssh_host_ed25519_key.
+//
+// Limits: one client at a time, 6 auth attempts, 120 s for handshake/auth.
 #include "lib/libk.h"
 
 #define SSH_PORT 22
 #define SSHV     "SSH-2.0-KnitOS_1.0"
+
+#define SSH_MAX_PKT      33000u  /* max SSH packet_length we accept          */
+#define SSH_KEXINIT_MAX  8192u   /* max cleartext KEXINIT we accept          */
+#define SSH_MAX_SEND     4096u   /* max plaintext payload we send            */
+#define SSH_CHAN_MAXPKT  32768u  /* RFC 4254 minimum we advertise            */
+#define SSH_WINDOW_INIT  (1u << 30)
+#define SSH_AUTH_TRIES   6
+#define SSH_IDLE_CHUNKS  16      /* ~120 s of silence during handshake/auth:
+                                    kernel sys_recv(30 s) returns after ~7.5 s */
+#define SSH_RECV_TIMEOUT 30000
 
 #define MSG_DISCONNECT      1
 #define MSG_IGNORE          2
@@ -22,7 +39,9 @@
 #define MSG_USERAUTH_REQUEST 50
 #define MSG_USERAUTH_FAILURE 51
 #define MSG_USERAUTH_SUCCESS 52
+#define MSG_USERAUTH_PK_OK  60
 #define MSG_GLOBAL_REQUEST  80
+#define MSG_REQUEST_SUCCESS 81
 #define MSG_REQUEST_FAILURE 82
 #define MSG_CHANNEL_OPEN    90
 #define MSG_CHANNEL_OPEN_CONFIRMATION 91
@@ -34,6 +53,11 @@
 #define MSG_CHANNEL_REQUEST 98
 #define MSG_CHANNEL_SUCCESS 99
 #define MSG_CHANNEL_FAILURE 100
+
+static int eq_token(const uint8_t* p, uint32_t n, const char* s) {
+    size_t l = strlen(s);
+    return n == l && memcmp(p, s, l) == 0;
+}
 
 /* ---------------- byte buffer ---------------- */
 struct buf { uint8_t* p; uint32_t len; uint32_t cap; };
@@ -61,17 +85,19 @@ static void bw_mpint(struct buf* b, const uint8_t* d, uint32_t n) {
 struct br { const uint8_t* p; uint32_t len; uint32_t pos; };
 static uint8_t br_u8(struct br* r) { return r->pos < r->len ? r->p[r->pos++] : 0; }
 static uint32_t br_u32(struct br* r) { uint32_t v = 0; for (int i = 0; i < 4; i++) v = (v << 8) | br_u8(r); return v; }
-static const uint8_t* br_raw(struct br* r, uint32_t n) {
-    if (r->pos + n > r->len) { r->pos = r->len; return r->p + r->len; }
-    const uint8_t* d = r->p + r->pos; r->pos += n; return d;
+/* Строка SSH (u32 длина + байты) с проверкой границ. */
+static const uint8_t* br_string(struct br* r, uint32_t* outn) {
+    if (r->pos + 4 > r->len) { r->pos = r->len; *outn = 0; return r->p + r->len; }
+    uint32_t n = br_u32(r);
+    if (n > r->len - r->pos) { r->pos = r->len; *outn = 0; return r->p + r->len; }
+    const uint8_t* d = r->p + r->pos; r->pos += n; *outn = n; return d;
 }
-static void br_skip_str(struct br* r) { uint32_t n = br_u32(r); br_raw(r, n); }
 
 /* ---------------- SHA-256 accumulator ---------------- */
-struct shactx { uint8_t buf[2048]; uint32_t len; };
-static void sha_init(struct shactx* s) { s->len = 0; }
+struct shactx { uint8_t buf[24576]; uint32_t len; int overflow; };
+static void sha_init(struct shactx* s) { s->len = 0; s->overflow = 0; }
 static void sha_add(struct shactx* s, const void* d, uint32_t n) {
-    if (s->len + n > sizeof(s->buf)) n = sizeof(s->buf) - s->len;
+    if (n > sizeof(s->buf) - s->len) { s->overflow = 1; return; }
     memcpy(s->buf + s->len, d, n); s->len += n;
 }
 static void sha_add_mpint(struct shactx* s, const uint8_t* d, uint32_t n) {
@@ -84,47 +110,73 @@ static void sha_add_str(struct shactx* s, const uint8_t* d, uint32_t n) {
     sha_add(s, hdr, 4);
     sha_add(s, d, n);
 }
-static void sha_final(struct shactx* s, uint8_t out[32]) { kc_sha256(s->buf, s->len, out); }
+static int sha_final(struct shactx* s, uint8_t out[32]) {
+    if (s->overflow) return -1;
+    return kc_sha256(s->buf, s->len, out) == 32 ? 0 : -1;
+}
 
 /* ---------------- socket I/O ---------------- */
 static int send_all(int fd, const void* buf, int n) {
     const uint8_t* p = (const uint8_t*)buf;
-    int sent = 0;
+    int sent = 0, stalls = 0;
     while (sent < n) {
         long r = sys_send(fd, p + sent, (unsigned long)(n - sent));
-        if (r <= 0) return -1;
+        if (r < 0) return -1;
+        if (r == 0) {
+            /* Окно получателя закрыто: ждём, но не бесконечно. */
+            if (++stalls > 30000) return -1;
+            sys_sleep(2);
+            continue;
+        }
+        stalls = 0;
         sent += (int)r;
     }
     return 0;
 }
+
+/* g_idle_chunks < 0 — ждать бесконечно; иначе N таймаутов по 30 с. */
+static int g_idle_chunks = SSH_IDLE_CHUNKS;
 static int recv_all(int fd, void* buf, int n) {
     uint8_t* p = (uint8_t*)buf;
-    int got = 0;
+    int got = 0, timeouts = 0;
     while (got < n) {
-        long r = sys_recv(fd, p + got, (unsigned long)(n - got), 60000);
-        if (r <= 0) return -1;
+        long r = sys_recv(fd, p + got, (unsigned long)(n - got), SSH_RECV_TIMEOUT);
+        if (r < 0) return -1;                  /* закрыто/ошибка */
+        if (r == 0) {                           /* таймаут */
+            if (g_idle_chunks < 0) continue;
+            if (++timeouts > g_idle_chunks) return -1;
+            continue;
+        }
+        timeouts = 0;
         got += (int)r;
     }
     return got;
 }
 
 /* ---------------- connection state ---------------- */
-static int g_fd;
+static int g_fd = -1;
 static uint32_t g_seq_in, g_seq_out;
 static int g_encrypted;
 static uint8_t g_key_c2s[64], g_key_s2c[64];
 static uint32_t g_chan; /* client channel id */
 static uint32_t g_maxpkt = 32768;
-static uint8_t g_pending[2048];
+static uint8_t g_pending[SSH_KEXINIT_MAX];
 static uint32_t g_pending_len;
 static int g_has_pending;
 static char g_user[64];
 static uint16_t g_shell_uid;
 static uint16_t g_shell_gid;
+static int g_strict_kex;
+static uint8_t g_host_pk[32], g_host_sk[64];
+static uint8_t g_sid[32];
+static uint8_t g_k[32];
+static uint8_t g_ic[SSH_KEXINIT_MAX], g_is[SSH_KEXINIT_MAX];
+static uint32_t g_ic_len, g_is_len;
+static char g_vc[64], g_vs[64];
 
-/* chacha20-poly1305@openssh.com */
-/* OpenSSH chacha uses a 64-bit counter + 64-bit nonce; mapped onto the
-   RFC 8439 layout this means the 96-bit nonce is 00000000 || seq_be64. */
+/* chacha20-poly1305@openssh.com.
+   OpenSSH: key[0..31] = K_2 (payload + poly key), key[32..63] = K_1 (length).
+   Nonce = 64-bit big-endian sequence number. */
 static void ossh_nonce(uint8_t nonce[12], uint32_t seq) {
     for (int i = 0; i < 12; i++) nonce[i] = 0;
     nonce[8]  = (uint8_t)(seq >> 24);
@@ -133,11 +185,12 @@ static void ossh_nonce(uint8_t nonce[12], uint32_t seq) {
     nonce[11] = (uint8_t)(seq);
 }
 
-static void ossh_encrypt(uint8_t* out, const uint8_t* payload, uint32_t plen,
-                         const uint8_t* key, uint32_t seq) {
+static int ossh_encrypt(uint8_t* out, const uint8_t* payload, uint32_t plen,
+                        const uint8_t* key, uint32_t seq) {
+    if (plen > SSH_MAX_SEND) return -1;
     const uint8_t* k_len = key + 32;  /* header key: packet length */
     const uint8_t* k_pl = key;        /* main key: payload AEAD */
-    uint8_t zero[64] = {0};
+    static uint8_t zero[64];
     uint8_t nonce[12];
     ossh_nonce(nonce, seq);
     uint8_t lenb[4] = { (uint8_t)(plen >> 24), (uint8_t)(plen >> 16),
@@ -146,9 +199,9 @@ static void ossh_encrypt(uint8_t* out, const uint8_t* payload, uint32_t plen,
     kc_chacha20(enc_len, lenb, 4, k_len, nonce, 0);
     uint8_t polykey[64];
     kc_chacha20(polykey, zero, 64, k_pl, nonce, 0);
-    uint8_t enc_pl[2048];
+    static uint8_t enc_pl[SSH_MAX_SEND];
     kc_chacha20(enc_pl, payload, plen, k_pl, nonce, 1);
-    static uint8_t macbuf[2052];
+    static uint8_t macbuf[4 + SSH_MAX_SEND];
     memcpy(macbuf, enc_len, 4);
     memcpy(macbuf + 4, enc_pl, plen);
     uint8_t tag[16];
@@ -156,17 +209,19 @@ static void ossh_encrypt(uint8_t* out, const uint8_t* payload, uint32_t plen,
     memcpy(out, enc_len, 4);
     memcpy(out + 4, enc_pl, plen);
     memcpy(out + 4 + plen, tag, 16);
+    return 0;
 }
 
 static int ossh_decrypt(uint8_t* out, const uint8_t* enclen, const uint8_t* in,
                         uint32_t plen, const uint8_t* key, uint32_t seq) {
+    if (plen > SSH_MAX_PKT) return -1;
     const uint8_t* k_pl = key;
-    uint8_t zero[64] = {0};
+    static uint8_t zero[64];
     uint8_t nonce[12];
     ossh_nonce(nonce, seq);
     uint8_t polykey[64];
     kc_chacha20(polykey, zero, 64, k_pl, nonce, 0);
-    static uint8_t macbuf[2052];
+    static uint8_t macbuf[4 + SSH_MAX_PKT];
     memcpy(macbuf, enclen, 4);
     memcpy(macbuf + 4, in, plen);
     uint8_t tag[16];
@@ -179,7 +234,8 @@ static int ossh_decrypt(uint8_t* out, const uint8_t* enclen, const uint8_t* in,
 }
 
 static int ssh_send(const uint8_t* payload, uint32_t plen) {
-    uint8_t pkt[2100];
+    if (plen > SSH_MAX_SEND - 5) return -1;
+    static uint8_t pkt[4 + SSH_MAX_SEND + 16];
     uint32_t pad;
     if (!g_encrypted) {
         /* cleartext: (4 + packet_length) % 8 == 0 */
@@ -191,7 +247,8 @@ static int ssh_send(const uint8_t* payload, uint32_t plen) {
     }
     if (pad < 4) pad += 8;
     uint32_t packet_len = 1 + plen + pad;
-    static uint8_t body[2048];
+    if (packet_len > SSH_MAX_SEND) return -1;
+    static uint8_t body[SSH_MAX_SEND];
     body[0] = (uint8_t)pad;
     memcpy(body + 1, payload, plen);
     uint8_t rnd[256];
@@ -204,14 +261,14 @@ static int ssh_send(const uint8_t* payload, uint32_t plen) {
         memcpy(pkt + 4, body, packet_len);
         if (send_all(g_fd, pkt, 4 + (int)packet_len) < 0) return -1;
     } else {
-        ossh_encrypt(pkt, body, packet_len, g_key_s2c, g_seq_out);
+        if (ossh_encrypt(pkt, body, packet_len, g_key_s2c, g_seq_out) < 0) return -1;
         if (send_all(g_fd, pkt, 4 + (int)packet_len + 16) < 0) return -1;
     }
     g_seq_out++;
     return 0;
 }
 
-static int ssh_recv(uint8_t* out, uint32_t* outlen) {
+static int ssh_recv(uint8_t* out, uint32_t outcap, uint32_t* outlen) {
     uint8_t lenbuf[4];
     if (recv_all(g_fd, lenbuf, 4) < 0) return -1;
     uint32_t packet_len;
@@ -225,31 +282,71 @@ static int ssh_recv(uint8_t* out, uint32_t* outlen) {
         packet_len = ((uint32_t)dec[0] << 24) | ((uint32_t)dec[1] << 16) |
                      ((uint32_t)dec[2] << 8) | dec[3];
     }
-    if (packet_len < 5 || packet_len > 2000) return -1;
-    static uint8_t body[2048];
+    if (packet_len < 5 || packet_len > SSH_MAX_PKT) return -1;
+    static uint8_t body[SSH_MAX_PKT + 16];
     if (recv_all(g_fd, body, (int)(packet_len + (g_encrypted ? 16 : 0))) < 0) return -1;
-    uint8_t plain[2048];
+    static uint8_t plain[SSH_MAX_PKT];
     if (!g_encrypted) memcpy(plain, body, packet_len);
     else if (ossh_decrypt(plain, lenbuf, body, packet_len, g_key_c2s, g_seq_in) < 0) return -1;
     g_seq_in++;
     uint8_t pad = plain[0];
-    if ((uint32_t)pad + 1 > packet_len) return -1;
+    if (pad < 4 || (uint32_t)pad + 1 > packet_len) return -1;
     uint32_t paylen = packet_len - 1 - pad;
+    if (paylen == 0 || paylen > outcap) return -1;
     memcpy(out, plain + 1, paylen);
     *outlen = paylen;
     return 0;
 }
 
+static void send_disconnect(uint32_t reason, const char* desc) {
+    uint8_t p[160]; struct buf b; b.p = p; b.len = 0; b.cap = sizeof(p);
+    bw_u8(&b, MSG_DISCONNECT);
+    bw_u32(&b, reason);
+    bw_str(&b, desc, (uint32_t)strlen(desc));
+    bw_str(&b, "", 0);
+    ssh_send(p, b.len);
+}
+
+/* ---------------- host key ---------------- */
+static int host_key_init(void) {
+    const char* path = "/etc/ssh_host_ed25519_key";
+    uint8_t seed[32];
+    int have = 0;
+    int fd = (int)sys_open(path, O_RDONLY, 0);
+    if (fd >= 0) {
+        long n = sys_read(fd, seed, sizeof(seed));
+        sys_close(fd);
+        if (n == (long)sizeof(seed)) have = 1;
+    }
+    if (!have) {
+        if (kc_random(seed, sizeof(seed)) != (int)sizeof(seed)) return -1;
+        int w = (int)sys_open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (w >= 0) {
+            sys_write(w, seed, sizeof(seed));
+            sys_close(w);
+        }
+    }
+    if (kc_ed25519_keygen(seed, g_host_pk) != 32) return -1;
+    memcpy(g_host_sk, seed, 32);
+    memcpy(g_host_sk + 32, g_host_pk, 32);
+    return 0;
+}
+
 /* ---------------- KEX ---------------- */
-static uint8_t g_host_pk[32], g_host_sk[64];
-static uint8_t g_sid[32];
-static uint8_t g_k[32];
-static uint8_t g_ic[2048], g_is[2048];
-static uint32_t g_ic_len, g_is_len;
-static char g_vc[64], g_vs[64];
+static int list_has(const uint8_t* list, uint32_t len, const char* name) {
+    size_t nl = strlen(name);
+    uint32_t i = 0;
+    while (i < len) {
+        uint32_t j = i;
+        while (j < len && list[j] != ',') j++;
+        if (j - i == nl && memcmp(list + i, name, nl) == 0) return 1;
+        i = j + 1;
+    }
+    return 0;
+}
 
 static void build_kexinit(uint8_t* out, uint32_t* outlen) {
-    static const char kex[] = "curve25519-sha256";
+    static const char kex[] = "curve25519-sha256,kex-strict-s-v00@openssh.com";
     static const char hk[] = "ssh-ed25519";
     static const char enc[] = "chacha20-poly1305@openssh.com";
     static const char mac[] = "hmac-sha2-256";
@@ -268,54 +365,102 @@ static void build_kexinit(uint8_t* out, uint32_t* outlen) {
     *outlen = b.len;
 }
 
-static void derive_key(uint8_t out[64], const uint8_t* H, char letter) {
+static int parse_client_kexinit(const uint8_t* pkt, uint32_t plen, int* strict,
+                                int* first_follows, int* first_is_curve) {
+    if (plen < 1 + 16 + 4) return -1;
+    struct br r; r.p = pkt; r.len = plen; r.pos = 1 + 16;
+    uint32_t kl;
+    const uint8_t* kex = br_string(&r, &kl);
+    if (r.pos > plen) return -1;
+    *strict = list_has(kex, kl, "kex-strict-c-v00@openssh.com");
+    *first_is_curve = 0;
+    if (kl >= 17 && memcmp(kex, "curve25519-sha256", 17) == 0 &&
+        (kl == 17 || kex[17] == ','))
+        *first_is_curve = 1;
+    for (int i = 0; i < 9; i++) { uint32_t n; br_string(&r, &n); }
+    if (r.pos + 5 > plen) return -1;
+    *first_follows = br_u8(&r) != 0;
+    return 0;
+}
+
+static int derive_key(uint8_t out[64], const uint8_t* H, char letter) {
     uint8_t k1[32];
     struct shactx s; sha_init(&s);
     sha_add_mpint(&s, g_k, 32);
     sha_add(&s, H, 32);
     sha_add(&s, &letter, 1);
     sha_add(&s, g_sid, 32);
-    sha_final(&s, k1);
+    if (sha_final(&s, k1) != 0) return -1;
     struct shactx s2; sha_init(&s2);
     sha_add_mpint(&s2, g_k, 32);
     sha_add(&s2, H, 32);
     sha_add(&s2, k1, 32);
-    sha_final(&s2, out + 32);
+    if (sha_final(&s2, out + 32) != 0) return -1;
     memcpy(out, k1, 32);
+    return 0;
+}
+
+static int recv_kex_packet(uint8_t* out, uint32_t cap, uint32_t* plen) {
+    for (int i = 0; i < 8; i++) {
+        if (ssh_recv(out, cap, plen) < 0) return -1;
+        uint8_t t = out[0];
+        if (t == MSG_IGNORE || t == MSG_DEBUG || t == MSG_UNIMPLEMENTED) {
+            if (g_strict_kex) return -1;   /* strict KEX: только KEX-пакеты */
+            continue;
+        }
+        return 0;
+    }
+    return -1;
 }
 
 static int do_kex(void) {
-    static uint8_t pkt[2048];
+    static uint8_t pkt[SSH_KEXINIT_MAX];
     uint32_t plen;
-    if (ssh_recv(pkt, &plen) < 0 || pkt[0] != MSG_KEXINIT) return -1;
+    g_strict_kex = 0;
+    if (recv_kex_packet(pkt, sizeof(pkt), &plen) < 0) return -1;
+    if (pkt[0] != MSG_KEXINIT) return -1;
     memcpy(g_ic, pkt, plen); g_ic_len = plen;
+    int strict = 0, first_follows = 0, first_is_curve = 0;
+    if (parse_client_kexinit(pkt, plen, &strict, &first_follows, &first_is_curve) != 0)
+        return -1;
+    g_strict_kex = strict;
 
     uint8_t myk[1024]; uint32_t myklen;
     build_kexinit(myk, &myklen);
     memcpy(g_is, myk, myklen); g_is_len = myklen;
     if (ssh_send(myk, myklen) < 0) return -1;
 
-    if (ssh_recv(pkt, &plen) < 0) return -1;
-    struct br r; r.p = pkt; r.len = plen; r.pos = 0;
-    if (br_u8(&r) != MSG_KEX_ECDH_INIT) return -1;
-    uint32_t qclen = br_u32(&r);
-    const uint8_t* qc = br_raw(&r, qclen);
-    if (qclen != 32) return -1;
+    /* Если клиент угадал не тот kex-пакет, по RFC его нужно пропустить. */
+    if (first_follows && !first_is_curve) {
+        if (ssh_recv(pkt, sizeof(pkt), &plen) < 0) return -1;
+    }
+
+    if (recv_kex_packet(pkt, sizeof(pkt), &plen) < 0) return -1;
+    if (pkt[0] != MSG_KEX_ECDH_INIT) return -1;
+    struct br r; r.p = pkt; r.len = plen; r.pos = 1;
+    uint32_t qclen;
+    const uint8_t* qc = br_string(&r, &qclen);
+    if (qclen != 32 || r.pos > plen) return -1;
 
     uint8_t spriv[32], spub[32], base[32] = {9};
     kc_random(spriv, 32);
     spriv[0] &= 248; spriv[31] &= 127; spriv[31] |= 64;
-    kc_x25519(spriv, base, spub);
-    kc_x25519(spriv, qc, g_k);
+    if (kc_x25519(spriv, base, spub) != 32) return -1;
+    if (kc_x25519(spriv, qc, g_k) != 32) return -1;
+    {
+        uint8_t acc = 0;
+        for (int i = 0; i < 32; i++) acc |= g_k[i];
+        if (acc == 0) return -1;   /* низкопорядковая точка */
+    }
 
     uint8_t ksb[128]; struct buf kb; kb.p = ksb; kb.len = 0; kb.cap = sizeof(ksb);
-    const char alg[] = "ssh-ed25519";
+    static const char alg[] = "ssh-ed25519";
     bw_str(&kb, alg, 11);
     bw_str(&kb, g_host_pk, 32);
 
     struct shactx s; sha_init(&s);
-    sha_add_str(&s, g_vc, (uint32_t)strlen(g_vc));
-    sha_add_str(&s, g_vs, (uint32_t)strlen(g_vs));
+    sha_add_str(&s, (const uint8_t*)g_vc, (uint32_t)strlen(g_vc));
+    sha_add_str(&s, (const uint8_t*)g_vs, (uint32_t)strlen(g_vs));
     sha_add_str(&s, g_ic, g_ic_len);
     sha_add_str(&s, g_is, g_is_len);
     sha_add_str(&s, ksb, kb.len);
@@ -323,11 +468,11 @@ static int do_kex(void) {
     sha_add_str(&s, spub, 32);
     sha_add_mpint(&s, g_k, 32);
     uint8_t H[32];
-    sha_final(&s, H);
+    if (sha_final(&s, H) != 0) return -1;
     memcpy(g_sid, H, 32);
 
     uint8_t sig[64];
-    kc_ed25519_sign(sig, H, 32, g_host_sk);
+    if (kc_ed25519_sign(sig, H, 32, g_host_sk) != 64) return -1;
     uint8_t sigblob[128]; struct buf sb; sb.p = sigblob; sb.len = 0; sb.cap = sizeof(sigblob);
     bw_str(&sb, alg, 11);
     bw_str(&sb, sig, 64);
@@ -341,11 +486,13 @@ static int do_kex(void) {
 
     uint8_t nk[1] = { MSG_NEWKEYS };
     if (ssh_send(nk, 1) < 0) return -1;
-    if (ssh_recv(pkt, &plen) < 0 || pkt[0] != MSG_NEWKEYS) return -1;
+    if (recv_kex_packet(pkt, sizeof(pkt), &plen) < 0) return -1;
+    if (pkt[0] != MSG_NEWKEYS) return -1;
 
-    derive_key(g_key_c2s, H, 'C');
-    derive_key(g_key_s2c, H, 'D');
+    if (derive_key(g_key_c2s, H, 'C') != 0) return -1;
+    if (derive_key(g_key_s2c, H, 'D') != 0) return -1;
     g_encrypted = 1;
+    if (g_strict_kex) { g_seq_in = 0; g_seq_out = 0; }
     return 0;
 }
 
@@ -357,51 +504,10 @@ static int service_accept(const char* name) {
     return ssh_send(p, b.len);
 }
 
-/* FNV-1a(salt||password), as used by the kernel's /etc/shadow. */
-static uint32_t fnv1a_pw(const char* salt, const char* pass) {
-    uint32_t h = 2166136261u;
-    for (int i = 0; salt[i]; i++) { h ^= (uint8_t)salt[i]; h *= 16777619u; }
-    for (int i = 0; pass[i]; i++) { h ^= (uint8_t)pass[i]; h *= 16777619u; }
-    return h;
-}
-
-/* Verify a password against the "name|salt|hash" line in /etc/shadow. */
+/* Проверка пароля целиком в ядре (PBKDF2-HMAC-SHA256 по /etc/shadow). */
 static int verify_password(const char* user, const char* pass) {
-    int fd = (int)sys_open("/etc/shadow", O_RDONLY, 0);
-    if (fd < 0) return 0;
-    static char buf[4096];
-    long n = sys_read(fd, buf, sizeof(buf) - 1);
-    sys_close(fd);
-    if (n <= 0) return 0;
-    buf[n] = 0;
-    size_t ulen = strlen(user);
-    char* p = buf;
-    while (*p) {
-        char* eol = p;
-        while (*eol && *eol != '\n') eol++;
-        char* b1 = p;
-        while (b1 < eol && *b1 != '|') b1++;
-        if (b1 < eol && (size_t)(b1 - p) == ulen && memcmp(p, user, ulen) == 0) {
-            char* b2 = b1 + 1;
-            while (b2 < eol && *b2 != '|') b2++;
-            if (b2 < eol) {
-                char salt[40]; size_t sl = (size_t)(b2 - (b1 + 1));
-                if (sl > sizeof(salt) - 1) sl = sizeof(salt) - 1;
-                memcpy(salt, b1 + 1, sl); salt[sl] = 0;
-                char want[16]; size_t hl = (size_t)(eol - (b2 + 1));
-                if (hl > sizeof(want) - 1) hl = sizeof(want) - 1;
-                memcpy(want, b2 + 1, hl); want[hl] = 0;
-                uint32_t h = fnv1a_pw(salt, pass);
-                static const char hx[] = "0123456789abcdef";
-                char got[16];
-                for (int i = 7; i >= 0; i--) { got[i] = hx[h & 0xF]; h >>= 4; }
-                got[8] = 0;
-                return strcmp(got, want) == 0;
-            }
-        }
-        p = (*eol) ? eol + 1 : eol;
-    }
-    return 0;
+    if (!pass || !pass[0]) return 0;   /* пустой пароль по сети не принимаем */
+    return sys_auth_check(user, pass) == 1;
 }
 
 static int auth_failure(void) {
@@ -412,11 +518,12 @@ static int auth_failure(void) {
     return ssh_send(f, b.len);
 }
 
-/* uid/gid пользователя из /etc/passwd (для setuid/setgid и приглашения). */
-static int lookup_user(const char* name, int* uid_out, int* gid_out) {
+/* uid/gid/home пользователя из /etc/passwd. */
+static int lookup_user(const char* name, int* uid_out, int* gid_out,
+                       char* home_out, int homecap) {
     int fd = (int)sys_open("/etc/passwd", O_RDONLY, 0);
     if (fd < 0) return -1;
-    static char pbuf[2048];
+    static char pbuf[4096];
     long n = sys_read(fd, pbuf, sizeof(pbuf) - 1);
     sys_close(fd);
     if (n <= 0) return -1;
@@ -426,86 +533,263 @@ static int lookup_user(const char* name, int* uid_out, int* gid_out) {
         char* line = p;
         while (*p && *p != '\n') p++;
         if (*p == '\n') { *p = 0; p++; }
-        char* c1 = strchr(line, ':');
-        if (!c1) continue;
-        *c1 = 0;
-        if (strcmp(line, name) != 0) continue;
-        char* c2 = strchr(c1 + 1, ':');
-        if (!c2) continue;
-        *c2 = 0;
-        char* c3 = strchr(c2 + 1, ':');
-        if (!c3) continue;
-        *c3 = 0;
+        if (!line[0]) continue;
+        char* f[8]; int nf = 0;
+        char* q = line;
+        while (nf < 8) {
+            f[nf++] = q;
+            char* c = strchr(q, ':');
+            if (!c) break;
+            *c = 0;
+            q = c + 1;
+        }
+        if (nf < 4 || strcmp(f[0], name) != 0) continue;
         int uid = 0, gid = 0;
-        for (char* q = c2 + 1; *q; q++) uid = uid * 10 + (*q - '0');
-        for (char* q = c3 + 1; *q && *q != ':'; q++) gid = gid * 10 + (*q - '0');
+        for (char* t = f[2]; *t >= '0' && *t <= '9'; t++) uid = uid * 10 + (*t - '0');
+        for (char* t = f[3]; *t >= '0' && *t <= '9'; t++) gid = gid * 10 + (*t - '0');
         *uid_out = uid; *gid_out = gid;
+        const char* home = "/";
+        if (nf >= 7) home = f[5];
+        else if (nf == 6) home = f[4];
+        if (home_out && homecap > 0) {
+            int i = 0;
+            while (home[i] && i + 1 < homecap) { home_out[i] = home[i]; i++; }
+            home_out[i] = 0;
+        }
         return 0;
     }
     return -1;
 }
 
+/* ---------------- publickey: base64 + authorized_keys ---------------- */
+static int b64val(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static int b64_decode(const char* s, uint8_t* out, int cap) {
+    int val = 0, valb = -8, n = 0;
+    for (; *s; s++) {
+        int c = (unsigned char)*s;
+        if (c == '=') break;
+        int d = b64val(c);
+        if (d < 0) return -1;
+        val = (val << 6) | d;
+        valb += 6;
+        if (valb >= 0) {
+            if (n >= cap) return -1;
+            out[n++] = (uint8_t)((val >> valb) & 0xFF);
+            valb -= 8;
+        }
+    }
+    return n;
+}
+
+static int pk_from_blob(const uint8_t* b, uint32_t len, uint8_t pk[32]) {
+    if (len != 51) return -1;
+    if (b[0] || b[1] || b[2] || b[3] != 11) return -1;
+    if (memcmp(b + 4, "ssh-ed25519", 11) != 0) return -1;
+    if (b[15] || b[16] || b[17] || b[18] != 32) return -1;
+    memcpy(pk, b + 19, 32);
+    return 0;
+}
+
+static int sig_from_blob(const uint8_t* b, uint32_t len, uint8_t sig[64]) {
+    if (len != 83) return -1;
+    if (b[0] || b[1] || b[2] || b[3] != 11) return -1;
+    if (memcmp(b + 4, "ssh-ed25519", 11) != 0) return -1;
+    if (b[15] || b[16] || b[17] || b[18] != 64) return -1;
+    memcpy(sig, b + 19, 64);
+    return 0;
+}
+
+/* Строка authorized_keys: [type] ssh-ed25519 <base64-blob> [comment] */
+static int auth_key_allowed(const char* home, const uint8_t* keyblob, uint32_t klen) {
+    char path[300];
+    const char* h = (home && home[0]) ? home : "/";
+    int pn = 0;
+    while (h[pn] && pn < 200) { path[pn] = h[pn]; pn++; }
+    static const char suffix[] = "/.ssh/authorized_keys";
+    for (int i = 0; suffix[i] && pn < (int)sizeof(path) - 1; i++) path[pn++] = suffix[i];
+    path[pn] = 0;
+    int fd = (int)sys_open(path, O_RDONLY, 0);
+    if (fd < 0) return 0;
+    static char buf[4096];
+    long sz = sys_read(fd, buf, sizeof(buf) - 1);
+    sys_close(fd);
+    if (sz <= 0) return 0;
+    buf[sz] = 0;
+    char* p = buf;
+    while (*p) {
+        char* line = p;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') { *p = 0; p++; }
+        char* s = line;
+        while (*s == ' ' || *s == '\t' || *s == '\r') s++;
+        if (!*s || *s == '#') continue;
+        /* опциональные options в кавычках пропускаем */
+        if (*s == '"') {
+            s++;
+            while (*s && *s != '"') s++;
+            if (*s) s++;
+            while (*s == ' ' || *s == '\t') s++;
+        } else {
+            /* если первый токен не ssh-ed25519 — это options */
+            char* t = s;
+            while (*t && *t != ' ' && *t != '\t' && *t != '\r') t++;
+            if (!(eq_token((const uint8_t*)s, (uint32_t)(t - s), "ssh-ed25519"))) {
+                s = t;
+                while (*s == ' ' || *s == '\t') s++;
+                if (!*s || *s == '#') continue;
+                t = s;
+                while (*t && *t != ' ' && *t != '\t' && *t != '\r') t++;
+                if (!(eq_token((const uint8_t*)s, (uint32_t)(t - s), "ssh-ed25519"))) continue;
+            }
+        }
+        /* s указывает на "ssh-ed25519" */
+        while (*s && *s != ' ' && *s != '\t' && *s != '\r') s++;
+        while (*s == ' ' || *s == '\t') s++;
+        char* key = s;
+        while (*s && *s != ' ' && *s != '\t' && *s != '\r') s++;
+        *s = 0;
+        static uint8_t dec[160];
+        int dl = b64_decode(key, dec, sizeof(dec));
+        if (dl == (int)klen && memcmp(dec, keyblob, klen) == 0) return 1;
+    }
+    return 0;
+}
+
+static int handle_publickey(struct br* ur, const char* home, int have_user,
+                            int* ok, int* pk_ok, const uint8_t** keyblob_out,
+                            uint32_t* klen_out) {
+    (void)have_user;
+    uint8_t has_sig = br_u8(ur);
+    uint32_t an;
+    const uint8_t* alg = br_string(ur, &an);
+    uint32_t kn;
+    const uint8_t* keyblob = br_string(ur, &kn);
+    uint32_t sigpos = ur->pos;
+    *keyblob_out = keyblob; *klen_out = kn;
+    uint8_t pk[32];
+    if (!eq_token(alg, an, "ssh-ed25519")) return 0;
+    if (pk_from_blob(keyblob, kn, pk) != 0) return 0;
+    if (!auth_key_allowed(home, keyblob, kn)) return 0;
+    if (!has_sig) { *pk_ok = 1; return 0; }
+    uint32_t sn;
+    const uint8_t* sigblob = br_string(ur, &sn);
+    if (ur->pos > ur->len) return 0;
+    uint8_t sig[64];
+    if (sig_from_blob(sigblob, sn, sig) != 0) return 0;
+    /* message = string(session_id) || USERAUTH_REQUEST up to signature */
+    static uint8_t msg[SSH_KEXINIT_MAX];
+    if (sigpos + 36 > sizeof(msg)) return 0;
+    struct buf mb; mb.p = msg; mb.len = 0; mb.cap = sizeof(msg);
+    bw_str(&mb, g_sid, 32);
+    bw_raw(&mb, ur->p, sigpos);
+    if (mb.len != sigpos + 36) return 0;
+    if (kc_ed25519_verify(pk, sig, msg, mb.len) == 1) *ok = 1;
+    return 0;
+}
+
 static int do_userauth(void) {
-    static uint8_t pkt[2048];
+    static uint8_t pkt[SSH_MAX_PKT];
     uint32_t plen;
-    /* SERVICE_REQUEST ssh-userauth */
-    int rr = ssh_recv(pkt, &plen);
-    if (rr < 0 || pkt[0] != MSG_SERVICE_REQUEST) return -1;
+    int rr;
+    for (;;) {
+        rr = ssh_recv(pkt, sizeof(pkt), &plen);
+        if (rr < 0) return -1;
+        if (pkt[0] == MSG_IGNORE || pkt[0] == MSG_DEBUG || pkt[0] == MSG_UNIMPLEMENTED) continue;
+        break;
+    }
+    if (pkt[0] != MSG_SERVICE_REQUEST) return -1;
     struct br r; r.p = pkt; r.len = plen; r.pos = 1;
-    uint32_t n = br_u32(&r); const uint8_t* svc = br_raw(&r, n);
-    if (n != 12 || memcmp(svc, "ssh-userauth", 12) != 0) return -1;
+    uint32_t n;
+    const uint8_t* svc = br_string(&r, &n);
+    if (!eq_token(svc, n, "ssh-userauth")) return -1;
     if (service_accept("ssh-userauth") < 0) return -1;
 
-    /* USERAUTH_REQUEST loop: accept "password" against /etc/shadow. */
+    int tries = 0;
     for (;;) {
-        rr = ssh_recv(pkt, &plen);
-        if (rr < 0 || pkt[0] != MSG_USERAUTH_REQUEST) return -1;
+        rr = ssh_recv(pkt, sizeof(pkt), &plen);
+        if (rr < 0) return -1;
+        if (pkt[0] == MSG_IGNORE || pkt[0] == MSG_DEBUG) continue;
+        if (pkt[0] != MSG_USERAUTH_REQUEST) return -1;
         struct br ur; ur.p = pkt; ur.len = plen; ur.pos = 1;
-        uint32_t un = br_u32(&ur);
-        const uint8_t* user = br_raw(&ur, un);
+        uint32_t un;
+        const uint8_t* user = br_string(&ur, &un);
         uint32_t ul = un < sizeof(g_user) - 1 ? un : (uint32_t)sizeof(g_user) - 1;
         memcpy(g_user, user, ul);
         g_user[ul] = 0;
-        {
-            int u = 0, g = 0;
-            if (lookup_user(g_user, &u, &g) == 0) {
-                g_shell_uid = (uint16_t)u;
-                g_shell_gid = (uint16_t)g;
-            } else {
-                g_shell_uid = (ul == 4 && memcmp(g_user, "root", 4) == 0) ? 0 : 1000;
-                g_shell_gid = g_shell_uid;
+        uint32_t sn;
+        const uint8_t* service = br_string(&ur, &sn);
+        uint32_t mn;
+        const uint8_t* method = br_string(&ur, &mn);
+        if (ur.pos > plen) return -1;
+
+        char home[160]; int u = 0, g = 0;
+        int have_user = lookup_user(g_user, &u, &g, home, sizeof(home)) == 0;
+        if (have_user) { g_shell_uid = (uint16_t)u; g_shell_gid = (uint16_t)g; }
+        else {
+            g_shell_uid = (strcmp(g_user, "root") == 0) ? 0 : 1000;
+            g_shell_gid = g_shell_uid;
+            home[0] = 0;
+        }
+
+        int ok = 0, pk_ok = 0;
+        const uint8_t* pk_blob = 0; uint32_t pk_len = 0;
+        if (eq_token(service, sn, "ssh-connection")) {
+            if (eq_token(method, mn, "password")) {
+                uint8_t chg = br_u8(&ur);
+                uint32_t pn;
+                const uint8_t* pass = br_string(&ur, &pn);
+                if (!chg && pn < 128 && ur.pos <= plen) {
+                    char pw[128];
+                    memcpy(pw, pass, pn); pw[pn] = 0;
+                    ok = verify_password(g_user, pw);
+                }
+            } else if (eq_token(method, mn, "publickey")) {
+                if (have_user)
+                    handle_publickey(&ur, home, have_user, &ok, &pk_ok, &pk_blob, &pk_len);
             }
         }
-        uint32_t sn = br_u32(&ur); br_raw(&ur, sn); /* service */
-        uint32_t mn = br_u32(&ur);
-        const uint8_t* method = br_raw(&ur, mn);
-        int ok = 0;
-        if (mn == 8 && memcmp(method, "password", 8) == 0) {
-            br_u8(&ur); /* FALSE: not a password change */
-            uint32_t pn = br_u32(&ur);
-            const uint8_t* pass = br_raw(&ur, pn);
-            char pw[128];
-            uint32_t pl = pn < sizeof(pw) - 1 ? pn : (uint32_t)sizeof(pw) - 1;
-            memcpy(pw, pass, pl);
-            pw[pl] = 0;
-            ok = verify_password(g_user, pw);
-        }
+
         if (ok) {
             uint8_t succ[1] = { MSG_USERAUTH_SUCCESS };
             if (ssh_send(succ, 1) < 0) return -1;
             break;
         }
+        if (pk_ok && pk_blob) {
+            uint8_t p[96]; struct buf b; b.p = p; b.len = 0; b.cap = sizeof(p);
+            bw_u8(&b, MSG_USERAUTH_PK_OK);
+            bw_str(&b, "ssh-ed25519", 11);
+            bw_str(&b, pk_blob, pk_len);
+            if (ssh_send(p, b.len) < 0) return -1;
+            continue;
+        }
         if (auth_failure() < 0) return -1;
+        if (++tries >= SSH_AUTH_TRIES) {
+            send_disconnect(14, "too many authentication failures");
+            return -1;
+        }
+        sys_sleep(200);
     }
 
     /* Optional SERVICE_REQUEST "ssh-connection"; otherwise the client
        proceeds straight to CHANNEL_OPEN, which we hand to do_connection. */
-    rr = ssh_recv(pkt, &plen);
-    if (rr < 0) return -1;
+    for (;;) {
+        rr = ssh_recv(pkt, sizeof(pkt), &plen);
+        if (rr < 0) return -1;
+        if (pkt[0] == MSG_IGNORE || pkt[0] == MSG_DEBUG) continue;
+        break;
+    }
     if (pkt[0] == MSG_SERVICE_REQUEST) {
         r.p = pkt; r.len = plen; r.pos = 1;
-        n = br_u32(&r); svc = br_raw(&r, n);
-        if (n != 14 || memcmp(svc, "ssh-connection", 14) != 0) return -1;
+        svc = br_string(&r, &n);
+        if (!eq_token(svc, n, "ssh-connection")) return -1;
         if (service_accept("ssh-connection") < 0) return -1;
     } else {
         if (plen > sizeof(g_pending)) return -1;
@@ -522,6 +806,7 @@ static int run_session(const char* initial_cmd) {
     if (sys_pty_open(pfd) < 0) return -1;
     int master = pfd[0], slave = pfd[1];
     long sh = sys_fork();
+    if (sh < 0) { sys_close(master); sys_close(slave); return -1; }
     if (sh == 0) {
         sys_dup2(slave, 0);
         sys_dup2(slave, 1);
@@ -547,44 +832,62 @@ static int run_session(const char* initial_cmd) {
     }
     sys_close(slave);
 
+    /* Интерактивная сессия не должна обрываться по простою. */
+    g_idle_chunks = -1;
+
     /* Child: client -> master (forward stdin, watch for disconnect). */
     long relay = sys_fork();
     if (relay == 0) {
-        static uint8_t rpkt[2048];
+        static uint8_t rpkt[SSH_MAX_PKT];
         uint32_t rlen;
         for (;;) {
-            if (ssh_recv(rpkt, &rlen) < 0) break;   /* client gone */
+            if (ssh_recv(rpkt, sizeof(rpkt), &rlen) < 0) break;   /* client gone */
             uint8_t t = rpkt[0];
             struct br r; r.p = rpkt; r.len = rlen; r.pos = 1;
             if (t == MSG_CHANNEL_DATA) {
-                br_u32(&r);
-                uint32_t dn = br_u32(&r);
-                const uint8_t* d = br_raw(&r, dn);
+                uint32_t ch = br_u32(&r);
+                (void)ch;
+                uint32_t dn;
+                const uint8_t* d = br_string(&r, &dn);
+                /* ядро ждёт места в PTY-кольце, данные не теряются */
                 if (dn) sys_write(master, d, dn);
             } else if (t == MSG_CHANNEL_EOF) {
-                /* stdin closed: deliver EOF to the app */
                 char eof = 4;
                 sys_write(master, &eof, 1);
             } else if (t == MSG_CHANNEL_CLOSE || t == MSG_DISCONNECT) {
                 break;
+            } else if (t == MSG_GLOBAL_REQUEST) {
+                /* want_reply? name? — отвечать нечем, игнорируем */
+            } else if (t == MSG_CHANNEL_WINDOW_ADJUST || t == MSG_IGNORE ||
+                       t == MSG_DEBUG || t == MSG_UNIMPLEMENTED) {
+                continue;
             }
         }
         sys_kill((int)sh, 0);   /* unblock the parent's master read */
         sys_exit(0);
     }
+    if (relay < 0) {
+        sys_kill((int)sh, 0);
+        int st;
+        sys_waitpid((int)sh, &st);
+        sys_close(master);
+        return -1;
+    }
 
     /* Parent: master -> client (relay all output until the shell exits). */
+    int send_failed = 0;
     for (;;) {
         char data[1024];
         uint32_t lim = sizeof(data);
         if (g_maxpkt > 16 && g_maxpkt - 16 < lim) lim = g_maxpkt - 16;
+        if (lim == 0) lim = sizeof(data);
         long r = sys_read(master, data, lim);
         if (r <= 0) break;
         uint8_t p[1100]; struct buf b; b.p = p; b.len = 0; b.cap = sizeof(p);
         bw_u8(&b, MSG_CHANNEL_DATA);
         bw_u32(&b, g_chan);
         bw_str(&b, data, (uint32_t)r);
-        if (ssh_send(p, b.len) < 0) break;
+        if (ssh_send(p, b.len) < 0) { send_failed = 1; break; }
     }
     {
         uint8_t es[64]; struct buf xb; xb.p = es; xb.len = 0; xb.cap = sizeof(es);
@@ -601,11 +904,18 @@ static int run_session(const char* initial_cmd) {
         struct buf cb; cb.p = e; cb.len = 0; cb.cap = sizeof(e);
         bw_u8(&cb, MSG_CHANNEL_CLOSE); bw_u32(&cb, g_chan); ssh_send(e, cb.len);
     }
-    sys_kill((int)relay, 0);
+    /* Give the client a chance to answer CHANNEL_CLOSE: the relay child
+       reads it and exits by itself, so the TCP connection is closed in an
+       orderly way (no RST / "closed by remote host" on the client).
+       Only tear the relay down forcibly if the send side already failed. */
+    if (send_failed) sys_kill((int)relay, 0);
     int st;
     sys_waitpid((int)relay, &st);
-    sys_waitpid((int)sh, &st);
+    /* Close the master side first: the shell may be blocked writing to it
+       (pty ring full) and must observe EOF before we wait for it. */
     sys_close(master);
+    sys_kill((int)sh, 0);
+    sys_waitpid((int)sh, &st);
     return 0;
 }
 
@@ -613,57 +923,84 @@ static int start_shell(void) { return run_session(0); }
 static int start_exec(const char* cmd) { return run_session(cmd); }
 
 static int do_connection(void) {
-    static uint8_t pkt[2048];
+    static uint8_t pkt[SSH_MAX_PKT];
     uint32_t plen;
-    if (g_has_pending) {
-        memcpy(pkt, g_pending, g_pending_len);
-        plen = g_pending_len;
-        g_has_pending = 0;
-    } else if (ssh_recv(pkt, &plen) < 0) {
-        return -1;
+    for (;;) {
+        if (g_has_pending) {
+            memcpy(pkt, g_pending, g_pending_len);
+            plen = g_pending_len;
+            g_has_pending = 0;
+        } else if (ssh_recv(pkt, sizeof(pkt), &plen) < 0) {
+            return -1;
+        }
+        if (pkt[0] == MSG_IGNORE || pkt[0] == MSG_DEBUG) continue;
+        break;
     }
     if (pkt[0] != MSG_CHANNEL_OPEN) return -1;
     struct br r; r.p = pkt; r.len = plen; r.pos = 1;
-    uint32_t tn = br_u32(&r); br_raw(&r, tn); /* channel type */
+    uint32_t tn;
+    const uint8_t* type = br_string(&r, &tn);
     g_chan = br_u32(&r);
     uint32_t win = br_u32(&r);
     uint32_t maxpkt = br_u32(&r);
     (void)win;
-    if (maxpkt >= 64 && maxpkt < g_maxpkt) g_maxpkt = maxpkt;
+    if (!eq_token(type, tn, "session")) {
+        uint8_t f[32]; struct buf fb; fb.p = f; fb.len = 0; fb.cap = sizeof(f);
+        bw_u8(&fb, MSG_CHANNEL_OPEN_FAILURE);
+        bw_u32(&fb, g_chan);
+        bw_u32(&fb, 3); /* SSH_OPEN_UNKNOWN_CHANNEL_TYPE */
+        bw_str(&fb, "unsupported", 11);
+        bw_str(&fb, "", 0);
+        ssh_send(f, fb.len);
+        return -1;
+    }
+    if (maxpkt >= 1024 && maxpkt < g_maxpkt) g_maxpkt = maxpkt;
 
     uint8_t p[64]; struct buf b; b.p = p; b.len = 0; b.cap = sizeof(p);
     bw_u8(&b, MSG_CHANNEL_OPEN_CONFIRMATION);
-    bw_u32(&b, g_chan);   /* recipient */
-    bw_u32(&b, 0);        /* sender channel */
-    bw_u32(&b, 1 << 20);  /* initial window */
-    bw_u32(&b, 32768);    /* max packet */
+    bw_u32(&b, g_chan);          /* recipient: client's channel */
+    bw_u32(&b, 0);               /* sender: our channel 0 */
+    bw_u32(&b, SSH_WINDOW_INIT); /* large receive window */
+    bw_u32(&b, SSH_CHAN_MAXPKT); /* RFC 4254 minimum max packet */
     if (ssh_send(p, b.len) < 0) return -1;
 
     int got_shell = 0;
     int mode = 1; /* 1 = interactive shell, 2 = exec */
-    static char exec_cmd[512];
+    static char exec_cmd[1024];
     while (!got_shell) {
-        if (ssh_recv(pkt, &plen) < 0) return -1;
+        if (ssh_recv(pkt, sizeof(pkt), &plen) < 0) return -1;
         uint8_t t = pkt[0];
         r.p = pkt; r.len = plen; r.pos = 1;
-        if (t == MSG_CHANNEL_REQUEST) {
+        if (t == MSG_IGNORE || t == MSG_DEBUG || t == MSG_CHANNEL_WINDOW_ADJUST) {
+            continue;
+        } else if (t == MSG_GLOBAL_REQUEST) {
+            uint32_t gn; br_string(&r, &gn);
+            uint8_t want = br_u8(&r);
+            if (want) {
+                uint8_t s[1] = { MSG_REQUEST_FAILURE };
+                ssh_send(s, 1);
+            }
+            continue;
+        } else if (t == MSG_CHANNEL_REQUEST) {
             br_u32(&r); /* recipient */
-            uint32_t rn = br_u32(&r);
-            const uint8_t* req = br_raw(&r, rn);
+            uint32_t rn;
+            const uint8_t* req = br_string(&r, &rn);
             uint8_t want_reply = br_u8(&r);
             int okreq = 0;
-            if (rn == 7 && memcmp(req, "pty-req", 7) == 0) {
+            if (eq_token(req, rn, "pty-req")) {
                 okreq = 1;
-            } else if (rn == 5 && memcmp(req, "shell", 5) == 0) {
+            } else if (eq_token(req, rn, "shell")) {
                 okreq = 1; mode = 1; got_shell = 1;
-            } else if (rn == 4 && memcmp(req, "exec", 4) == 0) {
-                uint32_t cn = br_u32(&r);
-                const uint8_t* cmd = br_raw(&r, cn);
-                uint32_t cl = cn < sizeof(exec_cmd) - 1 ? cn : (uint32_t)sizeof(exec_cmd) - 1;
-                memcpy(exec_cmd, cmd, cl);
-                exec_cmd[cl] = 0;
-                okreq = 1; mode = 2; got_shell = 1;
-            } else if (rn == 3 && memcmp(req, "env", 3) == 0) {
+            } else if (eq_token(req, rn, "exec")) {
+                uint32_t cn;
+                const uint8_t* cmd = br_string(&r, &cn);
+                if (cn < sizeof(exec_cmd) && r.pos <= plen) {
+                    memcpy(exec_cmd, cmd, cn); exec_cmd[cn] = 0;
+                    okreq = 1; mode = 2; got_shell = 1;
+                }
+            } else if (eq_token(req, rn, "env") ||
+                       eq_token(req, rn, "window-change") ||
+                       eq_token(req, rn, "signal")) {
                 okreq = 1;
             }
             if (want_reply) {
@@ -683,11 +1020,13 @@ static int do_connection(void) {
 /* ---------------- session ---------------- */
 static int read_version(int fd, char* out, int cap) {
     int n = 0;
-    while (n < cap - 1) {
+    for (;;) {
         char c;
         if (recv_all(fd, &c, 1) < 0) return -1;
         if (c == '\n') break;
-        if (c != '\r') out[n++] = c;
+        if (c == '\r') continue;
+        if (n >= cap - 1) return -1;
+        out[n++] = c;
     }
     out[n] = 0;
     return n;
@@ -698,6 +1037,14 @@ static void serve(int c) {
     g_seq_in = g_seq_out = 0;
     g_encrypted = 0;
     g_chan = 0;
+    g_maxpkt = 32768;
+    g_has_pending = 0;
+    g_pending_len = 0;
+    g_strict_kex = 0;
+    g_idle_chunks = SSH_IDLE_CHUNKS;
+    g_user[0] = 0;
+    g_shell_uid = 1000;
+    g_shell_gid = 1000;
 
     /* version exchange */
     if (send_all(c, SSHV "\r\n", (int)strlen(SSHV) + 2) < 0) return;
@@ -712,12 +1059,7 @@ static void serve(int c) {
 
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
-    /* stable demo host key derived from a fixed seed */
-    uint8_t seed[32];
-    kc_sha256("KnitOS-sshd-hostkey-v1", 21, seed);
-    kc_ed25519_keygen(seed, g_host_pk);
-    memcpy(g_host_sk, seed, 32);
-    memcpy(g_host_sk + 32, g_host_pk, 32);
+    if (host_key_init() != 0) return 1;
 
     int lfd = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) return 1;

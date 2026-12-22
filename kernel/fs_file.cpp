@@ -171,11 +171,10 @@ int vfs_fread(int tfd, void* buf, size_t size) {
         if (g_ofiles[handle].offset >= st.size) return 0;
         size_t avail = st.size - g_ofiles[handle].offset;
         if (size > avail) size = avail;
-        char tmp[RAMFS_FILE_MAX];
-        int got = ramfs_read(g_ofiles[handle].path, tmp, st.size);
-        if (got < 0) return -1;
-        memcpy(buf, tmp + g_ofiles[handle].offset, size);
-        n = (int)size;
+        /* Позиционное чтение: раньше здесь был char tmp[32768] на 16-КБ
+           стеке ядра — чтение любого файла из /tmp роняло задачу. */
+        n = ramfs_read_at(g_ofiles[handle].path, g_ofiles[handle].offset, buf, size);
+        if (n < 0) return -1;
     } else {
         n = fs_index_read(g_ofiles[handle].mos_index, g_ofiles[handle].offset, buf, size);
     }
@@ -192,20 +191,15 @@ int vfs_fwrite(int tfd, const void* data, size_t size) {
     int acc = g_ofiles[handle].flags & 0x3;
     if (acc == O_RDONLY) return -1;
     if (g_ofiles[handle].fs_type == FS_TYPE_RAMFS) {
-        /* rewrite whole file from offset 0 for simplicity when append/overwrite */
         struct fs_stat st;
-        ramfs_stat(g_ofiles[handle].path, &st);
+        if (ramfs_stat(g_ofiles[handle].path, &st) != 0) return -1;
         if (g_ofiles[handle].flags & O_APPEND) g_ofiles[handle].offset = st.size;
-        char tmp[RAMFS_FILE_MAX];
-        memset(tmp, 0, sizeof(tmp));
-        if (st.size) ramfs_read(g_ofiles[handle].path, tmp, st.size);
-        if (g_ofiles[handle].offset + size > RAMFS_FILE_MAX) return -1;
-        memcpy(tmp + g_ofiles[handle].offset, data, size);
-        uint32_t end = g_ofiles[handle].offset + (uint32_t)size;
-        if (end < st.size) end = st.size;
-        if (ramfs_write(g_ofiles[handle].path, tmp, end) != 0) return -1;
-        g_ofiles[handle].offset += (uint32_t)size;
-        return (int)size;
+        if (g_ofiles[handle].offset > RAMFS_FILE_MAX ||
+            size > (size_t)(RAMFS_FILE_MAX - g_ofiles[handle].offset)) return -1;
+        int w = ramfs_write_at(g_ofiles[handle].path, g_ofiles[handle].offset, data, size);
+        if (w < 0) return -1;
+        g_ofiles[handle].offset += (uint32_t)w;
+        return w;
     }
     if (g_ofiles[handle].flags & O_APPEND) {
         const struct fs_inode* e = fs_entry_at(g_ofiles[handle].mos_index);

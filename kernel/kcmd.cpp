@@ -16,33 +16,49 @@
 #define KCMD_REQ_CAP  256
 #define KCMD_RESP_CAP 8192
 
-/* 0 = idle, 1 = request pending, 2 = response ready */
+/* 0 = idle, 1 = request pending, 2 = response ready, 3 = not found */
 static volatile int    g_state = 0;
+/* Номер поколения: устаревший ответ (после таймаута) не должен попасть
+   к следующему запросу. */
+static volatile uint32_t g_gen = 0;
+static volatile uint16_t g_req_uid = 0;
+static volatile uint16_t g_req_gid = 0;
+/* uid/gid команды, забранной консолью (снимок на момент take). */
+static volatile uint16_t g_act_uid = 0;
+static volatile uint16_t g_act_gid = 0;
 static char            g_req[KCMD_REQ_CAP];
 static char            g_resp[KCMD_RESP_CAP];
 static volatile size_t g_resp_len = 0;
 
 /* ---- bridge (called from the kernel console shell) ---- */
 
-int kernel_kcmd_take(char* cmd, size_t cap) {
+int kernel_kcmd_take(char* cmd, size_t cap, uint32_t* gen_out) {
     if (g_state != 1) return 0;
     size_t i = 0;
     while (g_req[i] && i + 1 < cap) { cmd[i] = g_req[i]; i++; }
     cmd[i] = 0;
+    g_act_uid = g_req_uid;
+    g_act_gid = g_req_gid;
+    if (gen_out) *gen_out = g_gen;
     return 1;
 }
+
+uint16_t kernel_kcmd_req_uid(void) { return g_act_uid; }
+uint16_t kernel_kcmd_req_gid(void) { return g_act_gid; }
 
 char*  kernel_kcmd_resp(void)     { return g_resp; }
 size_t kernel_kcmd_resp_cap(void) { return KCMD_RESP_CAP; }
 
-void kernel_kcmd_reply(size_t len) {
+void kernel_kcmd_reply(uint32_t gen, size_t len) {
+    if (gen != g_gen || g_state != 1) return;   /* устаревший/неожиданный ответ */
     if (len > KCMD_RESP_CAP) len = KCMD_RESP_CAP;
     if (len < KCMD_RESP_CAP) g_resp[len] = 0;
     g_resp_len = len;
     g_state = 2;
 }
 
-void kernel_kcmd_reply_notfound(void) {
+void kernel_kcmd_reply_notfound(uint32_t gen) {
+    if (gen != g_gen || g_state != 1) return;
     g_resp_len = 0;
     g_state = 3;
 }
@@ -113,11 +129,17 @@ static int kcmd_fallback(const char* cmd, char* out, size_t cap) {
 
 int kernel_run_command(const char* cmd, char* out, size_t cap) {
     if (!cmd || !out || cap == 0) return 0;
+    if (g_state != 0) return -2;   /* одна команда за раз */
 
     size_t n = 0;
     while (cmd[n] && n < KCMD_REQ_CAP - 1) { g_req[n] = cmd[n]; n++; }
     g_req[n] = 0;
     g_resp_len = 0;
+
+    struct task* cur = sched_current();
+    g_req_uid = cur ? cur->uid : 0;
+    g_req_gid = cur ? cur->gid : 0;
+    g_gen++;
     g_state = 1;
 
     /* Ждём, пока консольный shell выполнит команду. */

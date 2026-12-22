@@ -3,14 +3,9 @@
 *.iso
 iso/boot/kernel.bin
 boot/trampoline.bin
+# user programs are built from user/*.c by the Makefile
+user/*.elf
 
-# QEMU serial logs (host)
+# QEMU serial logs (host) and CI scratch disk image
 logs/*.log
-
-# Scratch disk images (myos.img is kept intentionally)
-myimg.img
-
-# Editor
-.vscode/
-.cursor/
-.opencode/
+logs/*.img

@@ -62,6 +62,7 @@
 #define SYS_PTY_RAW     51
 #define SYS_SYSINFO     52
 #define SYS_TASK_LIST   53
+#define SYS_AUTH_CHECK  54   /* user_check_password(name, pass) -> 0/1 */
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -123,6 +124,7 @@ struct kcrypto_req {
 #define KC_ED25519_SIGN   8
 #define KC_CHACHA20       9
 #define KC_POLY1305       10
+#define KC_ED25519_VERIFY 11
 
 struct syscall_args {
     uint32_t arg0;

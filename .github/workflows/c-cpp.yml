@@ -25,6 +25,7 @@ jobs:
             binutils \
             grub-pc-bin grub-common \
             xorriso mtools \
+            qemu-system-x86 \
             make
 
       - name: Show versions
@@ -47,6 +48,23 @@ jobs:
           grub-file --is-x86-multiboot2 iso/boot/kernel.bin \
             && echo "Multiboot2 header: OK" \
             || echo "::warning::kernel.bin is not a Multiboot2 image"
+
+      - name: Boot smoke test (QEMU, serial console)
+        run: bash tests/ci-smoke.sh --skip-build
+
+      - name: SSH smoke test (QEMU, OpenSSH client)
+        run: bash tests/ssh-smoke.sh --skip-build
+
+      - name: Upload serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-serial-logs
+          path: |
+            logs/ci-smoke-serial.log
+            logs/ssh-smoke-serial.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload ISO
         uses: actions/upload-artifact@v4

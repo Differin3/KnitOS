@@ -79,6 +79,19 @@ int kc_ed25519_sign(unsigned char sig[64], const void* msg, size_t len,
     return kc_call(&req);
 }
 
+int kc_ed25519_verify(const unsigned char pk[32], const unsigned char sig[64],
+                      const void* msg, size_t len) {
+    struct kcrypto_req req;
+    req.op = KC_ED25519_VERIFY;
+    req.in1 = (uint32_t)(unsigned long)pk; req.in1_len = 32;
+    req.in2 = (uint32_t)(unsigned long)sig; req.in2_len = 64;
+    req.in3 = (uint32_t)(unsigned long)msg; req.in3_len = (uint32_t)len;
+    req.in4 = 0; req.in4_len = 0;
+    req.out = 0; req.out_cap = 0;
+    req.result = 0;
+    return kc_call(&req);
+}
+
 int kc_chacha20(void* out, const void* in, size_t len,
                 const unsigned char key[32], const unsigned char nonce[12],
                 uint32_t counter) {

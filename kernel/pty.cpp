@@ -40,6 +40,20 @@ static int ring_pop(uint8_t* buf, uint32_t* tail, uint32_t* count, uint8_t* out)
     return 1;
 }
 
+/* Пуш с ожиданием места: иначе большие вывод/ввод по SSH молча терялись,
+   когда 4-КБ кольцо PTY переполнялось быстрее, чем читатель его разбирал.
+   Ждём, пока другая сторона дренирует буфер; если она уже закрыта — выходим. */
+static void ring_push_wait(struct kpty* p, int to_master, uint8_t c) {
+    uint8_t* buf = to_master ? p->out_buf : p->in_buf;
+    uint32_t* head = to_master ? &p->out_head : &p->in_head;
+    uint32_t* count = to_master ? &p->out_count : &p->in_count;
+    while (*count >= KPTY_BUF) {
+        if (to_master ? (p->master_refs == 0) : (p->slave_refs == 0)) return;
+        task_sleep_ms(1);
+    }
+    ring_push(buf, head, count, c);
+}
+
 int pty_create(void) {
     for (int i = 0; i < KPTY_MAX; i++) {
         if (g_ptys[i].used) continue;
@@ -77,7 +91,7 @@ void pty_unref(int idx, int master) {
 
 /* Эхо в сторону мастера (то, что видит пользователь). */
 static void pty_echo(struct kpty* p, const char* s) {
-    while (*s) ring_push(p->out_buf, &p->out_head, &p->out_count, (uint8_t)*s++);
+    while (*s) ring_push_wait(p, 1, (uint8_t)*s++);
 }
 
 int pty_master_write(int idx, const void* buf, uint32_t n) {
@@ -86,8 +100,10 @@ int pty_master_write(int idx, const void* buf, uint32_t n) {
     const uint8_t* in = (const uint8_t*)buf;
     if (p->raw) {
         /* Raw: байты идут как есть, без line discipline и эха. */
-        for (uint32_t i = 0; i < n; i++)
-            ring_push(p->in_buf, &p->in_head, &p->in_count, in[i]);
+        for (uint32_t i = 0; i < n; i++) {
+            if (p->in_count >= KPTY_BUF && p->slave_refs == 0) break;
+            ring_push_wait(p, 0, in[i]);
+        }
         return (int)n;
     }
     for (uint32_t i = 0; i < n; i++) {
@@ -175,8 +191,8 @@ int pty_slave_write(int idx, const void* buf, uint32_t n) {
     const uint8_t* in = (const uint8_t*)buf;
     for (uint32_t i = 0; i < n; i++) {
         uint8_t c = in[i];
-        if (c == '\n') ring_push(p->out_buf, &p->out_head, &p->out_count, '\r');
-        ring_push(p->out_buf, &p->out_head, &p->out_count, c);
+        if (c == '\n') ring_push_wait(p, 1, '\r');
+        ring_push_wait(p, 1, c);
     }
     return (int)n;
 }

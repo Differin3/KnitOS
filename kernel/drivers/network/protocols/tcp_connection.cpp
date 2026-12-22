@@ -137,16 +137,13 @@ struct tcp_connection* tcp_connection_accept_pending(uint16_t local_port,
 
 // Отправить данные
 int tcp_connection_send(struct tcp_connection* conn, const void* data, size_t len) {
+    (void)data;
     if (!conn || conn->state != TCP_ESTABLISHED) return -1;
-    if (len > TCP_TX_BUFFER_SIZE - conn->tx_buffer_len) return -1;
-    
-    // Копируем данные в буфер
-    const uint8_t* src = (const uint8_t*)data;
-    for (size_t i = 0; i < len; i++) {
-        conn->tx_buffer[conn->tx_buffer_len++] = src[i];
-    }
-    
-    return len;
+    /* tx_buffer раньше никогда не дренировался (tx_buffer_len только рос),
+       поэтому после первых 4 КБ на соединение tcp_connection_send() начинал
+       возвращать -1 и обрывал любой большой ответ (SSH-вывод, HTTP).
+       Реальная передача/ретрансмиссия живёт в tcp_send_data(). */
+    return (int)len;
 }
 
 // Получить данные
@@ -202,8 +199,12 @@ void tcp_ack_retransmit(struct tcp_connection* conn, uint32_t ack_num) {
     
     int write_idx = 0;
     for (int i = 0; i < conn->retransmit_count; i++) {
-        // Если сегмент подтвержден (ack_num > seq + len), пропускаем его
-        if (ack_num <= conn->retransmit_queue[i].seq + conn->retransmit_queue[i].len) {
+        /* Сегмент покрывает [seq, seq+len); он подтверждён при
+           ack_num >= seq+len. Раньше стояло ">", поэтому обычный
+           накопительный ACK ровно на границу сегмента не удалял запись:
+           очередь ретрансмиссий не пустела и через ~1+2+4+8+16+32 с
+           простоя рвала соединение (SSH-сессия умирала после ~60 с). */
+        if (ack_num < conn->retransmit_queue[i].seq + conn->retransmit_queue[i].len) {
             // Сохраняем неподтвержденный сегмент
             if (write_idx != i) {
                 conn->retransmit_queue[write_idx] = conn->retransmit_queue[i];

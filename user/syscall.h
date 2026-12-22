@@ -65,6 +65,7 @@ typedef long ssize_t;
 #define SYS_PTY_RAW     51
 #define SYS_SYSINFO     52
 #define SYS_TASK_LIST   53
+#define SYS_AUTH_CHECK  54
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -125,6 +126,7 @@ struct kcrypto_req {
 #define KC_ED25519_SIGN   8
 #define KC_CHACHA20       9
 #define KC_POLY1305       10
+#define KC_ED25519_VERIFY 11
 
 /* ---- flags ---- */
 #define O_RDONLY  0x0001
@@ -242,6 +244,11 @@ static inline long sys_pty_raw(long fd, long raw) {
 static inline long sys_kcmd(const char* cmd, char* out, unsigned long cap) {
     return syscall5(SYS_KCMD, (uint32_t)(unsigned long)cmd,
                     (uint32_t)(unsigned long)out, (uint32_t)cap, 0);
+}
+/* Проверка пароля по /etc/shadow (PBKDF2) в ядре: 1 = верный, 0/-1 = нет. */
+static inline long sys_auth_check(const char* user, const char* pass) {
+    return syscall3(SYS_AUTH_CHECK, (uint32_t)(unsigned long)user,
+                    (uint32_t)(unsigned long)pass);
 }
 static inline long sys_getpid(void) { return syscall1(SYS_GETPID); }
 static inline long sys_getppid(void) { return syscall1(SYS_GETPPID); }

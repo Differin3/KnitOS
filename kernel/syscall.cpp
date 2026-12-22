@@ -22,6 +22,7 @@
 #include "crypto/ed25519.h"
 #include "crypto/rng.h"
 #include "kcmd.h"
+#include "user_auth.h"
 #include <string.h>
 #include <stddef.h>
 
@@ -191,7 +192,22 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                 if (i && user_copy_out(ubuf, kb, i, caller_cs, usermax) != 0) return -1;
                 return (int)i;
             }
-            return driver_read(args->arg1, ubuf, ulen, args->arg4);
+            /* Прямое чтение устройства: пользовательский указатель в драйвер
+               не передаём — читаем в буфер ядра и копируем результат. */
+            {
+                char kb[512];
+                int heap_used = 0;
+                void* kbuf = sys_buf_alloc((uint32_t)ulen, kb, sizeof(kb), &heap_used);
+                if (!kbuf) return -1;
+                int n = driver_read(args->arg1, kbuf, ulen, args->arg4);
+                if (n > 0 && n <= (int)ulen &&
+                    user_copy_out(ubuf, kbuf, (uint32_t)n, caller_cs, usermax) != 0) {
+                    if (heap_used) free(kbuf);
+                    return -1;
+                }
+                if (heap_used) free(kbuf);
+                return n;
+            }
         }
 
         case SYS_WRITE: {
@@ -326,6 +342,10 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             return n;
         }
         case SYS_MMAP_RO: {
+            /* Возвращает адрес буфера в куче ядра. Для ring3 это небезопасно
+               (указатель на память ядра), а настоящего mmap ещё нет — из
+               пользовательского режима вызов запрещён. */
+            if (caller_cs == USER_CS) return -1;
             /* Simplified read-only file map: load into kernel buffer, return pointer */
             char path[256];
             if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
@@ -354,6 +374,10 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
         }
 
         case SYS_IOCTL:
+            /* Аргумент ioctl — произвольный указатель, который драйвер может
+               читать/писать. Из ring3 такой доступ небезопасен; доступ есть
+               только из ядра. */
+            if (caller_cs == USER_CS) return -1;
             return driver_ioctl(args->arg1, args->arg2, (void*)args->arg3);
 
         case SYS_DEVICE_LIST: {
@@ -383,7 +407,13 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
 
         case SYS_SOCKET: {
             int s = socket_create((int)args->arg1, (int)args->arg2, (int)args->arg3);
-            if (s >= 0) task_fd_alloc(TASK_FD_SOCK, s, 0);
+            if (s < 0) return s;
+            /* Слот в fd-таблице задачи — не допускаем утечку таблицы:
+               не смогли зарегистрировать — закрываем сокет и отказываем. */
+            if (task_fd_alloc(TASK_FD_SOCK, s, 0) < 0) {
+                socket_close(s);
+                return -1;
+            }
             return s;
         }
         case SYS_BIND: {
@@ -432,8 +462,12 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             if (heap_used) free(kbuf);
             return res;
         }
-        case SYS_SOCK_CLOSE:
-            return socket_close((int)args->arg1);
+        case SYS_SOCK_CLOSE: {
+            int s = (int)args->arg1;
+            int r = socket_close(s);
+            if (r >= 0) task_fd_forget_handle(TASK_FD_SOCK, s);
+            return r;
+        }
         case SYS_GETUID:
             return task_getuid();
         case SYS_SETUID:
@@ -444,8 +478,16 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             return task_setgid((uint16_t)args->arg1);
         case SYS_GETPID:
             return sched_current_id();
-        case SYS_KILL:
-            return task_kill((int)args->arg1);
+        case SYS_KILL: {
+            int pid = (int)args->arg1;
+            if (caller_cs == USER_CS) {
+                int tuid = task_getuid_pid(pid);
+                if (tuid < 0) return -1;
+                uint16_t me = (uint16_t)task_getuid();
+                if (me != 0 && (uint16_t)tuid != me) return -1;  /* чужой процесс */
+            }
+            return task_kill(pid);
+        }
         case SYS_GETPPID: {
             struct task* cur = sched_current();
             return cur ? cur->parent_pid : -1;
@@ -508,11 +550,12 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             struct kcrypto_req req;
             if (user_copy_in(&req, (const void*)args->arg1, sizeof(req), caller_cs, usermax) != 0)
                 return -1;
-            static uint8_t in1[2048];
-            static uint8_t in2[2048];
-            static uint8_t in3[4096];
-            static uint8_t in4[4096];
-            static uint8_t outb[4096];
+            /* 32-КБ SSH-пакеты: poly1305/chacha получают буфер целиком. */
+            static uint8_t in1[33024];
+            static uint8_t in2[33024];
+            static uint8_t in3[33024];
+            static uint8_t in4[33024];
+            static uint8_t outb[33040];
             switch (req.op) {
             case KC_SHA256: {
                 if (req.in1_len > sizeof(in1)) return -1;
@@ -560,6 +603,15 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                 ed25519_sign(outb, in2, req.in2_len, in1);
                 if (user_copy_out((void*)req.out, outb, 64, caller_cs, usermax) != 0) return -1;
                 return 64;
+            }
+            case KC_ED25519_VERIFY: {
+                /* in1=pk(32), in2=sig(64), in3=msg -> 1/0 */
+                if (req.in1_len != 32 || req.in2_len != 64 || req.in3_len > sizeof(in3))
+                    return -1;
+                if (user_copy_in(in1, (const void*)req.in1, 32, caller_cs, usermax) != 0) return -1;
+                if (user_copy_in(in2, (const void*)req.in2, 64, caller_cs, usermax) != 0) return -1;
+                if (req.in3_len && user_copy_in(in3, (const void*)req.in3, req.in3_len, caller_cs, usermax) != 0) return -1;
+                return ed25519_verify(in2, in3, req.in3_len, in1) ? 1 : 0;
             }
             case KC_CHACHA20: {
                 /* in1=key(32), in2=nonce(12), in3=data, in4_len=counter */
@@ -733,6 +785,15 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                               ctx.n * (uint32_t)sizeof(struct taskinfo_s),
                               caller_cs, usermax) != 0) return -1;
             return (int)ctx.n;
+        }
+        case SYS_AUTH_CHECK: {
+            char name[UNAME_MAX];
+            char pw[128];
+            if (user_str_copy(name, sizeof(name), (const char*)args->arg1, caller_cs, usermax) != 0)
+                return -1;
+            if (user_str_copy(pw, sizeof(pw), (const char*)args->arg2, caller_cs, usermax) != 0)
+                return -1;
+            return user_check_password(name, pw) ? 1 : 0;
         }
         default:
             return -1;

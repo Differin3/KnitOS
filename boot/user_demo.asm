@@ -34,6 +34,9 @@ global user_sshd_size
 global user_ftop_start
 global user_ftop_end
 global user_ftop_size
+global user_sectest_start
+global user_sectest_end
+global user_sectest_size
 
 user_demo_start:
     incbin "user/hello.elf"
@@ -100,3 +103,9 @@ user_ftop_start:
 user_ftop_end:
 user_ftop_size:
     dd user_ftop_end - user_ftop_start
+
+user_sectest_start:
+    incbin "user/sectest.elf"
+user_sectest_end:
+user_sectest_size:
+    dd user_sectest_end - user_sectest_start

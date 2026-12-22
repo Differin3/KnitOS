@@ -24,4 +24,11 @@ void hmac_sha256(const void* key, size_t key_len,
                  const void* msg, size_t msg_len,
                  uint8_t out[SHA256_DIGEST_SIZE]);
 
+/* PBKDF2-HMAC-SHA256 (RFC 8018), один блок вывода: out = 32 байта.
+   iterations >= 1. Используется для хранения паролей в /etc/shadow. */
+void pbkdf2_hmac_sha256(const void* password, size_t password_len,
+                        const uint8_t* salt, size_t salt_len,
+                        uint32_t iterations,
+                        uint8_t out[SHA256_DIGEST_SIZE]);
+
 #endif

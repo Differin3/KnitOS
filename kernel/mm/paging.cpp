@@ -402,12 +402,9 @@ extern "C" void page_fault_handler_main(uint32_t error_code) {
     /* 0xffe00000+ — recursive/high-регион; сюда ядро обращаться не должно.
        Не-present-фолт тут === порча return-адреса/указателя. Диагностика. */
     if (fault_addr >= 0xffe00000u && !(error_code & 0x1u) && !(error_code & 0x4u)) {
-        static const char pr[] = "\r\n[CRASH_HIGH]\r\n";
-        for (int i = 0; pr[i]; i++) {
-            uint8_t cc = (uint8_t)pr[i];
-            asm volatile ("1: inb $0x3fd, %%al; testb $0x20, %%al; jz 1b" ::: "eax");
-            asm volatile ("outb %0, %1" : : "a"(cc), "Nd"(0x3f8));
-        }
+        /* Используем общий serial-хелпер: прямой inb/outb на порт 0x3FD/0x3F8
+           требует 16-битного порта в DX и ломается на новых binutils. */
+        debug_puts("\n[CRASH_HIGH]\n");
         uint32_t* fc = &error_code;             /* ferr-36: копия err, ниже pushad-регистров */
         uint32_t ferr = (uint32_t)(fc + 9);     /* адрес CPU-err = ESP в момент #PF */
         uint32_t saved_esp = ferr;

@@ -104,6 +104,7 @@ int task_getcwd_pid(int pid, char* out, size_t out_cap);
 
 /* Per-task fd table */
 int task_fd_alloc(uint8_t type, int handle, const char* path);
+int task_fd_forget_handle(uint8_t type, int handle);
 int task_attach_pty_slave(int pid, int pty_idx);
 int task_alive(int pid);
 int task_fd_dup2(int oldfd, int newfd);
@@ -142,6 +143,8 @@ int task_wait_child(int pid, int* status_out);
 int task_getuid(void);
 int task_setuid(uint16_t uid);
 int task_setuid_pid(int pid, uint16_t uid);
+/* uid задачи по pid; -1 если задача не найдена. */
+int task_getuid_pid(int pid);
 /* Принудительная смена uid текущей задачи (для login/logout в привилегированном shell). */
 int task_setuid_force(uint16_t uid);
 
