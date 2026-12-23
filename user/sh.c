@@ -411,6 +411,22 @@ static void sh_grep(char** argv) {
     }
 }
 
+static void sh_print_help(void) {
+    printf("KnitOS user shell\n");
+    printf("  builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir\n");
+    printf("            grep [-i] [-n] [-v] <pattern> <file>...\n");
+    printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
+    printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server\n");
+    printf("  nano <file>   editor (^O/^S save, ^X exit, arrows, Home/End)\n");
+    printf("  ftop [N]      resource monitor\n");
+    printf("  other commands (mkdir cp mv chmod find ps df ping ...) run through\n");
+    printf("  the kernel console shell with your uid. Full list:\n\n");
+    static char hbuf[4096];
+    long n = sys_kcmd("help", hbuf, sizeof(hbuf));
+    if (n > 0) sys_write(1, hbuf, (unsigned long)n);
+    else printf("  (kernel help unavailable)\n");
+}
+
 static void run_builtin(char** argv, int* handled) {
     *handled = 1;
     if (!strcmp(argv[0], "exit")) {
@@ -468,16 +484,8 @@ static void run_builtin(char** argv, int* handled) {
         int argc = 0;
         while (argv[argc]) argc++;
         sshkey_cmd(argc, argv);
-    } else if (!strcmp(argv[0], "help")) {
-        printf("builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir grep echo id whoami exit help\n");
-        printf("sshkey (root): sshkey add|list|remove <user> [base64-key]\n");
-        printf("kernel cmds: uname uptime ps ifconfig df mkdir cp mv ...\n");
-        printf("apps: hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano\n");
-        printf("nano: editor (nano <file>; ^O/^S save, ^X exit, arrows, Home/End)\n");
-        printf("grep: grep [-i] [-n] [-v] <pattern> <file>...\n");
-        printf("ftop: resource monitor (ftop [N])\n");
-        printf("all other kernel console commands also work\n");
-        printf("(ping, traceroute, netstat, ports, date, version, find, ...)\n");
+    } else if (!strcmp(argv[0], "help") || !strcmp(argv[0], "?")) {
+        sh_print_help();
     } else {
         *handled = 0;
     }

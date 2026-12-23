@@ -164,7 +164,10 @@ sshkey remove demo AAAAC3NzaC1lZDI1NTE5AAAAI...
   (флаги: игнорировать регистр, номера строк, инвертировать; при нескольких
   файлах выводится `файл:`);
 - `rmdir <dir>` — удалить пустой каталог;
-- `cat`, `touch`, `rm`, `cd`, `pwd`, `echo`, `id`, `whoami`, `sshkey`, `help`;
+- `cat`, `touch`, `rm`, `cd`, `pwd`, `echo`, `id`, `whoami`, `sshkey`;
+- `help` (и синоним `?`) печатает список builtins/apps, а затем полный
+  список команд консольной оболочки, полученный через `SYS_KCMD help`
+  (так что `help` работает и в SSH-сессии, и показывает все kernel-команды);
 - `nano <file>` — полноэкранный редактор (`user/nano.c`, `/tmp/nano.elf`):
   печать текста, Enter, Backspace/Delete, стрелки, Home/End (`^A`/`^E`),
   `^O`/`^S` — сохранить, `^X` — выход (если есть изменения, спросит
@@ -260,7 +263,8 @@ ssh -i knit-key -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
   передача через `sftp` и `scp` (SFTP-режим) с побайтовой сверкой;
 - инструменты user-shell: `ls -l` (права/владелец/размер), скрытые файлы
   без/с `-a`, `ls` с несколькими путями, `grep`/`grep -n -i`/`grep -v`,
-  `rmdir`, отсутствие лишней строки usage у `date`, интерактивный `nano`
+  `rmdir`, отсутствие лишней строки usage у `date`, `help`/`?` (builtins +
+  полный kernel help) под demo и root, интерактивный `nano`
   (вставка текста, `^O`, `^X`) с проверкой сохранённого файла через `sftp get`;
 - лимит попыток аутентификации;
 - параллельные сессии: две интерактивные + одна `exec` одновременно;

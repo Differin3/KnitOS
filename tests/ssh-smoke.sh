@@ -12,8 +12,9 @@
 #   * demo can publish /www/smoke.html and replace /www/index.html, and the
 #     boot httpd (:8080) serves them (plus 404 for a missing file),
 #   * user-shell tools: ls -l (perms/owner/size), ls -a (dotfiles), ls with
-#     multiple paths, grep, rmdir, date, and nano editing a file
-#     over an interactive PTY (X, Ctrl+O, Ctrl+X, then sftp get),
+#     multiple paths, grep, rmdir, date, help/? (shell builtins + full kernel
+#     help), and nano editing a file over an interactive PTY
+#     (X, Ctrl+O, Ctrl+X, then sftp get),
 #   * the auth attempt limit,
 #   * parallel sessions (two interactive + one exec at once),
 #   * an interactive session survives > 60 s of idling,
@@ -508,6 +509,18 @@ def main():
     rc, out, err = run_ssh("root", "ls -l /home/demo", extra=KEY_OPTS)
     check("root ls -l works", rc == 0 and b"-rw" in out and
           b"1000:1000" in out and b"tools_test.txt" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("demo", "help", extra=KEY_OPTS)
+    check("help lists shell + kernel commands", rc == 0 and b"builtins:" in out and
+          b"nano <file>" in out and b"=== Commands (help / ?) ===" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("demo", "?", extra=KEY_OPTS)
+    check("? is a help alias", rc == 0 and b"builtins:" in out and
+          b"=== Commands (help / ?) ===" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("root", "help", extra=KEY_OPTS)
+    check("root help works", rc == 0 and b"builtins:" in out and
+          b"=== Commands (help / ?) ===" in out,
           "rc=%d out=%r" % (rc, out[-300:]))
     rc, out, err = run_ssh("demo", "touch /home/demo/.ls_hidden", extra=KEY_OPTS)
     rc, out, err = run_ssh("demo", "ls", extra=KEY_OPTS)
