@@ -105,6 +105,16 @@ struct fs_stat {
     uint32_t sector_count;   /* total data sectors */
 };
 
+/* Глобальная рекурсивная блокировка ФС/ramfs/VFS: сериализует доступ
+   нескольких задач к inode-таблице, bitmap, журналу и ofile-таблице.
+   Рекурсия разрешена (RAII-гард можно вкладывать). */
+void vfs_global_lock(void);
+void vfs_global_unlock(void);
+struct FsGuard {
+    FsGuard() { vfs_global_lock(); }
+    ~FsGuard() { vfs_global_unlock(); }
+};
+
 bool fs_ready(void);
 int fs_init(int disk_id);
 

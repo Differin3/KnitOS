@@ -89,7 +89,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 
 | Слой | Расположение | Примечания |
 |------|--------------|------------|
-| Загрузка | `boot/` | Точка входа Multiboot2, заглушки IDT, встроенные user-бинарники |
+| Загрузка | `boot/` | Точка входа Multiboot2, заглушки IDT; userland — initramfs-модуль (`user.img`) |
 | Ядро | `kernel/` | Main, планировщик, syscall, VFS, ФС MOS |
 | Драйверы | `kernel/drivers/` | видео, ввод, таймер, питание, PCI, хранение, сеть |
 | Пользовательские программы | `user/` | Freestanding ELF (`hello`, `demo2/3`, `launcher`) |
@@ -102,12 +102,13 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - `nasm`
 - `gcc` / `g++` с поддержкой 32-битного multilib (`gcc-multilib`, `g++-multilib`)
 - `binutils` (`ld`)
+- `python3` (упаковывает `user/*.elf` в `iso/boot/user.img`)
 - `grub-pc-bin` / `grub-common` (`grub-mkrescue`) и `xorriso`
 - `qemu-system-i386` (для тестирования)
 
 ```bash
 # Debian / Ubuntu
-sudo apt install nasm gcc-multilib g++-multilib binutils grub-pc-bin xorriso qemu-system-x86
+sudo apt install nasm gcc-multilib g++-multilib binutils python3 grub-pc-bin xorriso qemu-system-x86
 ```
 
 ## Сборка
@@ -124,7 +125,9 @@ make clean
 build.bat
 ```
 
-**Результат:** `myos.iso` и `iso/boot/kernel.bin`.
+**Результат:** `myos.iso`, `iso/boot/kernel.bin` и `iso/boot/user.img`.
+
+User-программы (`user/*.elf`) упаковываются `tools/pack_user.py` в initramfs-модуль `iso/boot/user.img`. GRUB загружает его через `module2`, а ядро при загрузке распаковывает в `/tmp`; сами ELF больше не входят в образ ядра.
 
 ## Запуск в QEMU
 

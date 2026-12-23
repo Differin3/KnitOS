@@ -5,6 +5,8 @@
 #include "drivers/network/socket.h"
 #include "drivers/network/core/net_ports.h"
 #include "fs_file.h"
+#include "fs.h"
+#include "ramfs.h"
 #include "vfs.h"
 #include "mm/paging.h"
 #include "elf.h"
@@ -273,6 +275,24 @@ int task_spawn_user_uid(const uint8_t* elf_img, size_t elf_len, const char* name
 
 int task_spawn_user(const uint8_t* elf_img, size_t elf_len, const char* name) {
     return task_spawn_user_uid(elf_img, elf_len, name, TASK_UID_USER);
+}
+
+int task_spawn_user_file_uid(const char* path, const char* name, uint16_t uid) {
+    if (!path || !path[0]) return -1;
+    struct fs_stat st;
+    if (ramfs_stat(path, &st) != 0 || st.size == 0) return -1;
+    if (st.size > 4u * 1024u * 1024u) return -1;
+    uint8_t* img = (uint8_t*)malloc(st.size);
+    if (!img) return -1;
+    int n = ramfs_read(path, img, st.size);
+    if (n != (int)st.size) { free(img); return -1; }
+    int r = task_spawn_user_uid(img, st.size, name, uid);
+    free(img);
+    return r;
+}
+
+int task_spawn_user_file(const char* path, const char* name) {
+    return task_spawn_user_file_uid(path, name, TASK_UID_USER);
 }
 
 static const char* task_path_base(const char* path) {

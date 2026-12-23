@@ -11,9 +11,10 @@
 #define SVC_RUNNING 1
 #define SVC_FAILED  2
 
-/* Регистрирует сервис (вызывается при загрузке, после установки /tmp/*.elf). */
+/* Регистрирует сервис. ELF читается из ФС (обычно /tmp/<name>.elf) при
+   каждом старте/перезапуске. */
 void service_register(const char* name, const char* desc,
-                      const uint8_t* elf, size_t len, uint16_t uid,
+                      const char* elf_path, uint16_t uid,
                       int autostart, int restart);
 
 /* Запускает autostart-сервисы и создаёт супервизор. */

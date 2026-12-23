@@ -127,6 +127,9 @@ int task_enable_aspace(int id);
  */
 int task_spawn_user(const uint8_t* elf_img, size_t elf_len, const char* name);
 int task_spawn_user_uid(const uint8_t* elf_img, size_t elf_len, const char* name, uint16_t uid);
+/* То же, но ELF читается из ramfs (initramfs-образы /tmp/*.elf). */
+int task_spawn_user_file(const char* path, const char* name);
+int task_spawn_user_file_uid(const char* path, const char* name, uint16_t uid);
 
 /*
  * exec для ring3-процесса: заменяет образ текущей задачи ПОЛНЫМ файлом

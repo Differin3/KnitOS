@@ -9,9 +9,6 @@
 #include <stdint.h>
 #include <stddef.h>
 
-extern char user_demo2_start[], user_demo2_end[];
-extern char user_demo3_start[], user_demo3_end[];
-
 #define PDE_USER_FLAG 0x004u
 
 static const char* g_expect = "hello from ring3\nuid=1000\nsetuid0=denied\nuid2=1000\n";
@@ -82,12 +79,7 @@ int user_autotest_run(void) {
 
     /* 2) Ring3-процесс demo2: файловые операции, getuid/setuid, getcwd, sleep. */
     {
-        size_t sz = (size_t)(user_demo2_end - user_demo2_start);
-        if (sz == 0) {
-            log_msg(LOG_ERR, "autotest", "demo2_empty");
-            return -4;
-        }
-        int pid = task_spawn_user((const uint8_t*)user_demo2_start, sz, "demo2");
+        int pid = task_spawn_user_file("/tmp/demo2.elf", "demo2");
         if (pid < 0) {
             log_fmt3(LOG_ERR, "autotest", "demo2_spawn_failed", "rc", 1u, "ok", 0u, "x", 0u);
             return -5;
@@ -108,12 +100,7 @@ int user_autotest_run(void) {
     /* 3) demo3 нарушает изоляцию (читает supervisor-страницу ядра):
           ядро убивает задачу через #PF вместо паники. Система должна жить. */
     {
-        size_t sz = (size_t)(user_demo3_end - user_demo3_start);
-        if (sz == 0) {
-            log_msg(LOG_ERR, "autotest", "demo3_empty");
-            return -8;
-        }
-        int pid = task_spawn_user((const uint8_t*)user_demo3_start, sz, "demo3");
+        int pid = task_spawn_user_file("/tmp/demo3.elf", "demo3");
         if (pid < 0) {
             log_fmt3(LOG_ERR, "autotest", "demo3_spawn_failed", "rc", 1u, "ok", 0u, "x", 0u);
             return -9;

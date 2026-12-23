@@ -4,14 +4,14 @@
 ASM = nasm
 CC = gcc
 LD = ld
+PYTHON = python3
 
 ASMFLAGS = -f elf32
-CFLAGS = -m32 -ffreestanding -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -fno-pic -fno-stack-protector -nostdlib -Ikernel
+CFLAGS = -m32 -ffreestanding -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -Wall -Wextra -fno-pic -fno-stack-protector -fno-exceptions -nostdlib -Ikernel
 LDFLAGS = -m elf_i386 -T linker.ld -nostdlib
 
 BOOT_SRC = boot/boot.asm
 INTERRUPTS_SRC = boot/interrupts.asm
-USER_DEMO_SRC = boot/user_demo.asm
 SCHED_SWITCH_SRC = kernel/sched/switch.asm
 SCHED_TASK_SRC = kernel/sched/task.cpp
 ELF_SRC = kernel/elf.cpp
@@ -20,6 +20,9 @@ USER_DEMO2_SRC = user/demo2.c
 USER_DEMO3_SRC = user/demo3.c
 USER_LAUNCHER_SRC = user/launcher.c
 USER_LINK = user/link.ld
+USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
+	user/argtest.elf user/ptytest.elf user/httpd.elf user/sh.elf user/ksshd.elf \
+	user/sshd.elf user/ftop.elf user/sectest.elf user/sftp-server.elf user/nano.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
@@ -72,7 +75,7 @@ HTTP_GZIP_SRC = kernel/drivers/network/http_gzip.cpp
 SERIAL_LOG_SRC = kernel/serial_log.cpp
 HEAP_SRC = kernel/heap.cpp
 STRING_SRC = kernel/string.cpp
-KERNEL_OBJ = boot/boot.o boot/interrupts.o boot/trampoline_blob.o boot/user_demo.o kernel/sched/switch.o kernel/sched/task.o \
+KERNEL_OBJ = boot/boot.o boot/interrupts.o boot/trampoline_blob.o kernel/sched/switch.o kernel/sched/task.o \
 	kernel/elf.o kernel/kernel.o kernel/idt.o kernel/serial_log.o kernel/heap.o kernel/string.o \
 	kernel/mm/paging.o kernel/vga_autotest.o kernel/keyboard_autotest.o kernel/user_autotest.o \
 	kernel/smp.o \
@@ -104,6 +107,7 @@ KERNEL_OBJ = boot/boot.o boot/interrupts.o boot/trampoline_blob.o boot/user_demo
 	kernel/drivers/network/dns/dns.o kernel/drivers/network/dhcp/dhcp.o \
 	kernel/drivers/network/network_config.o
 KERNEL_BIN = iso/boot/kernel.bin
+USER_IMG = iso/boot/user.img
 ISO = myos.iso
 
 all: $(ISO)
@@ -113,11 +117,14 @@ check: all
 	@test -s $(ISO) || { echo "missing $(ISO)"; exit 1; }
 	@echo "check OK: $(ISO) ($$(stat -c%s $(ISO)) bytes)"
 
-$(ISO): $(KERNEL_BIN)
+$(ISO): $(KERNEL_BIN) $(USER_IMG)
 	grub-mkrescue -o $(ISO) iso/
 
 $(KERNEL_BIN): $(KERNEL_OBJ)
 	$(LD) $(LDFLAGS) -o $(KERNEL_BIN) $(KERNEL_OBJ)
+
+$(USER_IMG): $(USER_ELF_BINS) tools/pack_user.py
+	$(PYTHON) tools/pack_user.py $(USER_IMG) $(USER_ELF_BINS)
 
 boot/boot.o: $(BOOT_SRC)
 	$(ASM) $(ASMFLAGS) -o boot/boot.o $(BOOT_SRC)
@@ -220,9 +227,6 @@ user/launcher.elf: $(USER_LAUNCHER_SRC) user/syscall.h user/link.ld
 	$(CC) -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/launcher.o $(USER_LAUNCHER_SRC)
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 -o user/launcher.elf user/launcher.o
-
-boot/user_demo.o: $(USER_DEMO_SRC) user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf user/argtest.elf user/ptytest.elf user/httpd.elf user/sh.elf user/ksshd.elf user/sshd.elf user/ftop.elf user/sectest.elf user/sftp-server.elf user/nano.elf
-	$(ASM) $(ASMFLAGS) -i . -o boot/user_demo.o $(USER_DEMO_SRC)
 
 kernel/elf.o: $(ELF_SRC) kernel/elf.h kernel/serial_log.h
 	$(CC) $(CFLAGS) -c -o kernel/elf.o $(ELF_SRC)
@@ -456,7 +460,7 @@ kernel/drivers/network/http_gzip.o: $(HTTP_GZIP_SRC) kernel/drivers/network/http
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/http_gzip.o $(HTTP_GZIP_SRC)
 
 clean:
-	rm -f $(KERNEL_OBJ) $(KERNEL_BIN) $(ISO) user/*.o user/*.elf user/lib/*.o boot/trampoline.bin
+	rm -f $(KERNEL_OBJ) $(KERNEL_BIN) $(USER_IMG) $(ISO) user/*.o user/*.elf user/lib/*.o boot/trampoline.bin
 
 .PHONY: all check clean
 

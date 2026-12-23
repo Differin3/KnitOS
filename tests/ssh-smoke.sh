@@ -20,6 +20,8 @@
 #   * parallel sessions (two interactive + one exec at once),
 #   * an interactive session survives > 60 s of idling,
 #   * a >20 KB binary output arrives without loss (PTY backpressure),
+#   * parallel FS stress: 4 SFTP sessions upload 4x8 files concurrently and
+#     all 32 are intact after a reboot (MOS FS locking/persistence),
 #   * the host key is random and persisted across a reboot,
 #   * /etc/ssh/sshd.conf: Port, PasswordAuthentication no, PermitRootLogin no,
 #     MaxSessions 1 and Banner, applied via `systemctl restart sshd`.
@@ -120,6 +122,17 @@ with open(www_svg_local, "wb") as f:
     f.write(www_svg_data)
 with open(www_woff_local, "wb") as f:
     f.write(www_woff_data)
+stress_local_dir = os.path.join(TMP, "fsstress")
+os.makedirs(stress_local_dir, exist_ok=True)
+stress_expected = {}
+for w in range(4):
+    for i in range(8):
+        sname = "w%d_f%02d.bin" % (w, i)
+        sprefix = ("W%02dF%02d-" % (w, i)).encode()
+        sdata = sprefix + bytes(((w * 53 + i * 29 + k) & 0xFF) for k in range(512 - len(sprefix)))
+        with open(os.path.join(stress_local_dir, sname), "wb") as f:
+            f.write(sdata)
+        stress_expected[sname] = sdata
 
 askpass_demo = os.path.join(TMP, "askpass-demo.sh")
 askpass_wrong = os.path.join(TMP, "askpass-wrong.sh")
@@ -656,6 +669,36 @@ def main():
     check("large output intact (%d bytes)" % sh_elf_out_len,
           len(out) == sh_elf_out_len, "got %d bytes, expected %d" % (len(out), sh_elf_out_len))
 
+    # ---- parallel SFTP upload stress (FS locking) ----
+    print("== parallel SFTP stress (4 sessions x 8 files, verify after reboot)")
+    rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                              b"mkdir /home/demo/fsstress\n", timeout=60)
+    check("fsstress: create remote dir", rc == 0, "rc=%d err=%r" % (rc, err[-200:]))
+    stress_procs = []
+    for w in range(4):
+        cmds = []
+        for i in range(8):
+            sname = "w%d_f%02d.bin" % (w, i)
+            cmds.append("put %s /home/demo/fsstress/%s" % (
+                os.path.join(stress_local_dir, sname), sname))
+        sp = subprocess.Popen(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE)
+        sp.stdin.write(("\n".join(cmds) + "\n").encode())
+        sp.stdin.close()
+        stress_procs.append(sp)
+    stress_fail = []
+    for w, sp in enumerate(stress_procs):
+        try:
+            sout, serr = sp.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            sp.kill()
+            sout, serr = sp.communicate()
+        if sp.returncode != 0:
+            stress_fail.append((w, sp.returncode, serr[-200:]))
+    check("4 parallel sftp uploads (32 files)", not stress_fail, repr(stress_fail))
+    time.sleep(1.0)
+
     # ---- host key persistence across reboot ----
     print("== host key persistence")
     ks = subprocess.run(["ssh-keyscan", "-p", str(PORT), "-t", "ed25519", "127.0.0.1"],
@@ -665,6 +708,19 @@ def main():
     check("ssh-keyscan got host key", "ssh-ed25519" in hostkey1, hostkey1)
     stop_qemu()
     boot_and_login()
+    stress_out_dir = os.path.join(TMP, "fsstress-out")
+    os.makedirs(stress_out_dir, exist_ok=True)
+    get_cmds = ["get /home/demo/fsstress/%s %s" % (n, os.path.join(stress_out_dir, n))
+                for n in sorted(stress_expected)]
+    rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                              ("\n".join(get_cmds) + "\n").encode(), timeout=180)
+    stress_ok = 0
+    for n, want in stress_expected.items():
+        p = os.path.join(stress_out_dir, n)
+        if os.path.exists(p) and open(p, "rb").read() == want:
+            stress_ok += 1
+    check("32 fsstress files intact after reboot", rc == 0 and stress_ok == len(stress_expected),
+          "rc=%d ok=%d/%d err=%r" % (rc, stress_ok, len(stress_expected), err[-200:]))
     ks = subprocess.run(["ssh-keyscan", "-p", str(PORT), "-t", "ed25519", "127.0.0.1"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL, timeout=30)

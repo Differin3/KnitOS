@@ -9,8 +9,7 @@
 struct service {
     const char* name;
     const char* desc;
-    const uint8_t* elf;
-    size_t len;
+    char elf_path[64];
     uint16_t uid;
     int autostart;
     int restart;
@@ -35,14 +34,20 @@ static struct service* find(const char* name) {
 }
 
 void service_register(const char* name, const char* desc,
-                      const uint8_t* elf, size_t len, uint16_t uid,
+                      const char* elf_path, uint16_t uid,
                       int autostart, int restart) {
-    if (!name || !elf || len == 0 || g_svc_count >= SERVICE_MAX) return;
+    if (!name || !elf_path || !elf_path[0] || g_svc_count >= SERVICE_MAX) return;
     struct service* s = &g_svcs[g_svc_count++];
     s->name = name;
     s->desc = desc ? desc : "";
-    s->elf = elf;
-    s->len = len;
+    {
+        size_t i = 0;
+        while (elf_path[i] && i + 1 < sizeof(s->elf_path)) {
+            s->elf_path[i] = elf_path[i];
+            i++;
+        }
+        s->elf_path[i] = 0;
+    }
     s->uid = uid;
     s->autostart = autostart;
     s->restart = restart;
@@ -59,7 +64,7 @@ int service_start(const char* name) {
     struct service* s = find(name);
     if (!s) return -1;
     if (s->state == SVC_RUNNING && s->pid > 0 && task_alive(s->pid)) return 0;
-    int pid = task_spawn_user_uid(s->elf, s->len, s->name, s->uid);
+    int pid = task_spawn_user_file_uid(s->elf_path, s->name, s->uid);
     if (pid < 0) { s->state = SVC_FAILED; s->pid = -1; return -2; }
     s->pid = pid;
     s->state = SVC_RUNNING;

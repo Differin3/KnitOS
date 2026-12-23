@@ -29,6 +29,7 @@ static bool is_ramfs_mount(const struct mount_point* m) {
 }
 
 int vfs_resolve(const char* path, bool follow_symlinks, struct vfs_node* out) {
+    FsGuard guard;
     if (!out) return -1;
     out->mount = 0;
     out->mos_index = -1;
@@ -50,6 +51,7 @@ int vfs_resolve(const char* path, bool follow_symlinks, struct vfs_node* out) {
 }
 
 int vfs_stat(const char* path, struct fs_stat* st) {
+    FsGuard guard;
     char abs[256];
     if (vfs_abs_path(path ? path : "/", abs, sizeof(abs)) != 0) return -1;
     const struct mount_point* m = get_mount_for_path(abs);
@@ -66,6 +68,7 @@ int vfs_stat(const char* path, struct fs_stat* st) {
 }
 
 int vfs_read(const char* path, void* buf, size_t size) {
+    FsGuard guard;
     char abs[256];
     if (vfs_abs_path(path, abs, sizeof(abs)) != 0) return -1;
     if (is_ramfs_mount(get_mount_for_path(abs))) return ramfs_read(abs, buf, size);
@@ -73,6 +76,7 @@ int vfs_read(const char* path, void* buf, size_t size) {
 }
 
 int vfs_write(const char* path, const void* data, size_t size) {
+    FsGuard guard;
     char abs[256];
     if (vfs_abs_path(path, abs, sizeof(abs)) != 0) return -1;
     if (is_ramfs_mount(get_mount_for_path(abs))) return ramfs_write(abs, data, size);
@@ -80,6 +84,7 @@ int vfs_write(const char* path, const void* data, size_t size) {
 }
 
 int vfs_list(const char* path, char* buf, size_t size) {
+    FsGuard guard;
     char abs[256];
     if (vfs_abs_path(path ? path : "/", abs, sizeof(abs)) != 0) return -1;
     if (is_ramfs_mount(get_mount_for_path(abs))) return ramfs_list(abs, buf, size);
@@ -87,6 +92,7 @@ int vfs_list(const char* path, char* buf, size_t size) {
 }
 
 int vfs_unlink(const char* path) {
+    FsGuard guard;
     char abs[256];
     if (vfs_abs_path(path, abs, sizeof(abs)) != 0) return -1;
     if (is_ramfs_mount(get_mount_for_path(abs))) return ramfs_unlink(abs);
@@ -94,12 +100,16 @@ int vfs_unlink(const char* path) {
 }
 
 int vfs_mkdir(const char* path) {
+    FsGuard guard;
     char abs[256];
     if (vfs_abs_path(path, abs, sizeof(abs)) != 0) return -1;
     if (is_ramfs_mount(get_mount_for_path(abs))) return ramfs_mkdir(abs);
     return fs_create_dir(abs);
 }
 
-int vfs_rename(const char* a, const char* b) { return fs_rename(a, b); }
-int vfs_symlink(const char* t, const char* l) { return fs_symlink(t, l); }
-int vfs_link(const char* a, const char* b) { return fs_link(a, b); }
+int vfs_rename(const char* a, const char* b) {
+    FsGuard guard; return fs_rename(a, b); }
+int vfs_symlink(const char* t, const char* l) {
+    FsGuard guard; return fs_symlink(t, l); }
+int vfs_link(const char* a, const char* b) {
+    FsGuard guard; return fs_link(a, b); }

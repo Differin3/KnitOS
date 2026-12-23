@@ -474,66 +474,103 @@ static inline uint8_t vga_entry_color(enum vga_color fg, enum vga_color bg) {
     return fg | bg << 4;
 }
 
-/* Кладём вшитые user-бинари в /tmp (ramfs): exec читает их как файлы из ФС. */
-static void boot_populate_user_bins(void) {
-    extern char user_demo_start[], user_demo_end[];
-    extern char user_demo2_start[], user_demo2_end[];
-    extern char user_demo3_start[], user_demo3_end[];
-    extern char user_launcher_start[], user_launcher_end[];
-    extern char user_argtest_start[], user_argtest_end[];
-    extern char user_ptytest_start[], user_ptytest_end[];
-    extern char user_sh_start[], user_sh_end[];
-    extern char user_ksshd_start[], user_ksshd_end[];
-    extern char user_sshd_start[], user_sshd_end[];
-    extern char user_httpd_start[], user_httpd_end[];
-    extern char user_ftop_start[], user_ftop_end[];
-    extern char user_sectest_start[], user_sectest_end[];
-    extern char user_sftp_server_start[], user_sftp_server_end[];
-    extern char user_nano_start[], user_nano_end[];
-    static const struct {
-        const char* path;
-        char* start;
-        char* end;
-    } bins[] = {
-        { "/tmp/hello.elf",     user_demo_start,    user_demo_end },
-        { "/tmp/demo2.elf",     user_demo2_start,   user_demo2_end },
-        { "/tmp/demo3.elf",     user_demo3_start,   user_demo3_end },
-        { "/tmp/launcher.elf",  user_launcher_start, user_launcher_end },
-        { "/tmp/argtest.elf",   user_argtest_start, user_argtest_end },
-        { "/tmp/ptytest.elf",   user_ptytest_start, user_ptytest_end },
-        { "/tmp/sh.elf",        user_sh_start,      user_sh_end },
-        { "/tmp/ksshd.elf",     user_ksshd_start,   user_ksshd_end },
-        { "/tmp/sshd.elf",      user_sshd_start,    user_sshd_end },
-        { "/tmp/httpd.elf",     user_httpd_start,   user_httpd_end },
-        { "/tmp/ftop.elf",      user_ftop_start,    user_ftop_end },
-        { "/tmp/sectest.elf",   user_sectest_start, user_sectest_end },
-        { "/tmp/sftp-server.elf", user_sftp_server_start, user_sftp_server_end },
-        { "/tmp/nano.elf",      user_nano_start,    user_nano_end },
-    };
-    for (unsigned i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
-        size_t sz = (size_t)(bins[i].end - bins[i].start);
-        if (sz == 0) continue;
-        if (ramfs_write(bins[i].path, bins[i].start, sz) != 0) {
-            log_fmt3(LOG_ERR, "boot", "populate_bin_failed", "i", i, "ok", 0u, "x", 0u);
+/* ---- Multiboot2 module (initramfs) ---- */
+static uint32_t mb2_u32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Ищет первый module-тег (type 3) в Multiboot2 info. */
+static int mb2_first_module(uint32_t mbi, uint32_t* out_start, uint32_t* out_end) {
+    if (!mbi) return -1;
+    const uint8_t* base = (const uint8_t*)mbi;
+    uint32_t total = *(const uint32_t*)base;
+    if (total < 16 || total > 16u * 1024u * 1024u) return -1;
+    const uint8_t* p = base + 8;
+    const uint8_t* end = base + total;
+    while (p + 8 <= end) {
+        uint32_t type = *(const uint32_t*)p;
+        uint32_t size = *(const uint32_t*)(p + 4);
+        if (type == 0) break;
+        if (type == 3 && size >= 16) {
+            uint32_t ms = mb2_u32(p + 8);
+            uint32_t me = mb2_u32(p + 12);
+            if (ms != 0 && me > ms) {
+                if (out_start) *out_start = ms;
+                if (out_end) *out_end = me;
+                return 0;
+            }
         }
+        if (size < 8) break;
+        uint32_t step = (size + 7u) & ~7u;
+        if (step < 8 || p + step > end) break;
+        p += step;
     }
-    log_msg(LOG_INFO, "boot", "user bins installed to /tmp");
+    return -1;
+}
+
+/* Кладём user-бинари из initramfs-модуля (GRUB module2 user.img) в /tmp:
+   exec/сервисы читают их как обычные файлы из ФС, ядро больше не хранит ELF. */
+static void boot_populate_user_bins(uint32_t mbi) {
+    uint32_t ms = 0, me = 0;
+    if (mb2_first_module(mbi, &ms, &me) != 0) {
+        log_msg(LOG_ERR, "boot", "user module missing (module2 user.img)");
+        return;
+    }
+    const uint8_t* p = (const uint8_t*)ms;
+    const uint8_t* end = (const uint8_t*)me;
+    if ((uint32_t)(end - p) < 8 || mb2_u32(p) != 0x3141554Bu) { /* "KUA1" */
+        log_msg(LOG_ERR, "boot", "user module bad magic");
+        return;
+    }
+    uint32_t count = mb2_u32(p + 4);
+    p += 8;
+    uint32_t installed = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if ((uint32_t)(end - p) < 8) break;
+        uint32_t nlen = mb2_u32(p);
+        uint32_t dlen = mb2_u32(p + 4);
+        p += 8;
+        if (nlen == 0 || nlen > 63 || (uint32_t)(end - p) < nlen + dlen) break;
+        char path[80];
+        path[0] = '/'; path[1] = 't'; path[2] = 'm'; path[3] = 'p'; path[4] = '/';
+        int j = 0;
+        while (j < (int)nlen && j < 70) {
+            char ch = (char)p[j];
+            if (ch == '/') break;
+            path[5 + j] = ch;
+            j++;
+        }
+        path[5 + j] = 0;
+        if (ramfs_write(path, p + nlen, dlen) != 0) {
+            log_fmt3(LOG_ERR, "boot", "populate_bin_failed", "i", i, "ok", 0u, "x", 0u);
+        } else {
+            installed++;
+        }
+        p += nlen + dlen;
+    }
+    log_fmt3(LOG_INFO, "boot", "user module installed",
+             "files", installed, "bytes", me - ms, "x", 0u);
+}
+
+static void user_tmp_elf_path(char* out, int cap, const char* base) {
+    int p = 0;
+    const char* pfx = "/tmp/";
+    while (*pfx && p + 1 < cap) out[p++] = *pfx++;
+    while (*base && p + 1 < cap) out[p++] = *base++;
+    const char* ext = ".elf";
+    while (*ext && p + 1 < cap) out[p++] = *ext++;
+    out[p] = 0;
 }
 
 /* Регистрация сервисов для init/service manager (см. service.cpp). */
 static void boot_register_services(void) {
-    extern char user_sshd_start[], user_sshd_end[];
-    extern char user_ksshd_start[], user_ksshd_end[];
-    extern char user_httpd_start[], user_httpd_end[];
     service_register("sshd", "SSHv2 server :22",
-                     (const uint8_t*)user_sshd_start,
-                     (size_t)(user_sshd_end - user_sshd_start), 0, 1, 1);
+                     "/tmp/sshd.elf", 0, 1, 1);
     service_register("httpd", "HTTP server :8080 (/www)",
-                     (const uint8_t*)user_httpd_start,
-                     (size_t)(user_httpd_end - user_httpd_start), 1000, 1, 1);
+                     "/tmp/httpd.elf", 1000, 1, 1);
     service_register("ksshd", "legacy KnitOS shell server :2200",
-                     (const uint8_t*)user_ksshd_start,
-                     (size_t)(user_ksshd_end - user_ksshd_start), 0, 0, 1);
+                     "/tmp/ksshd.elf", 0, 0, 1);
 }
 
 /* Multiboot2 basic-memory tag (type 4): mem_lower + mem_upper в КБ. */
@@ -856,7 +893,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
     keyboard_init();
     interrupts_enable();
 
-    boot_populate_user_bins();
+    boot_populate_user_bins(multiboot_info);
     boot_register_services();
 
     boot_advance_row();
@@ -2562,13 +2599,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             /* Из user-space (kcmd/SSH) не обрабатываем: там должен exec'нуться
                /tmp/ftop.elf, иначе sh.elf зациклится в kernel_run_command. */
             if (in_kcmd) { cmd_handled = false; return; }
-            extern char user_ftop_start[], user_ftop_end[];
-            size_t sz = (size_t)(user_ftop_end - user_ftop_start);
-            if (sz == 0) {
-                terminal_writestring("\nNo embedded ftop");
-                flush_line(); return;
-            }
-            int tid = task_spawn_user_uid((const uint8_t*)user_ftop_start, sz, "ftop", 0);
+            int tid = task_spawn_user_file_uid("/tmp/ftop.elf", "ftop", 0);
             if (tid < 0) {
                 terminal_writestring("\nftop: spawn failed");
                 flush_line(); return;
@@ -2583,68 +2614,28 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             return;
         }
         if (len >= 8 && cmd[0]=='r'&&cmd[1]=='u'&&cmd[2]=='n'&&cmd[3]=='e'&&cmd[4]=='l'&&cmd[5]=='f'&&cmd[6]==' ') {
-            extern char user_demo_start[], user_demo_end[];
-            extern char user_demo2_start[], user_demo2_end[];
-            extern char user_demo3_start[], user_demo3_end[];
-            extern char user_launcher_start[], user_launcher_end[];
-            extern char user_argtest_start[], user_argtest_end[];
-            extern char user_httpd_start[], user_httpd_end[];
-            extern char user_ksshd_start[], user_ksshd_end[];
-            extern char user_sshd_start[], user_sshd_end[];
-            extern char user_ftop_start[], user_ftop_end[];
-            extern char user_sectest_start[], user_sectest_end[];
             const char* arg = cmd + 7;
-            const char* which = 0;
-            char* start = 0;
-            char* end = 0;
-            const char* name = "hello";
             size_t alen = len - 7;
-            if (alen >= 5 && arg[0]=='h'&&arg[1]=='e'&&arg[2]=='l'&&arg[3]=='l'&&arg[4]=='o') {
-                which = "hello";
-                start = user_demo_start; end = user_demo_end; name = "hello";
-            } else if (alen >= 5 && arg[0]=='d'&&arg[1]=='e'&&arg[2]=='m'&&arg[3]=='o'&&arg[4]=='2') {
-                which = "demo2";
-                start = user_demo2_start; end = user_demo2_end; name = "demo2";
-            } else if (alen >= 5 && arg[0]=='d'&&arg[1]=='e'&&arg[2]=='m'&&arg[3]=='o'&&arg[4]=='3') {
-                which = "demo3";
-                start = user_demo3_start; end = user_demo3_end; name = "demo3";
-            } else if (alen >= 8 && arg[0]=='l'&&arg[1]=='a'&&arg[2]=='u'&&arg[3]=='n'&&arg[4]=='c'&&arg[5]=='h'&&arg[6]=='e'&&arg[7]=='r') {
-                which = "launcher";
-                start = user_launcher_start; end = user_launcher_end; name = "launcher";
-            } else if (alen >= 7 && arg[0]=='a'&&arg[1]=='r'&&arg[2]=='g'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') {
-                which = "argtest";
-                start = user_argtest_start; end = user_argtest_end; name = "argtest";
-            } else if (alen >= 5 && arg[0]=='h'&&arg[1]=='t'&&arg[2]=='t'&&arg[3]=='p'&&arg[4]=='d') {
-                which = "httpd";
-                start = user_httpd_start; end = user_httpd_end; name = "httpd";
-            } else if (alen >= 5 && arg[0]=='k'&&arg[1]=='s'&&arg[2]=='s'&&arg[3]=='h'&&arg[4]=='d') {
-                which = "ksshd";
-                start = user_ksshd_start; end = user_ksshd_end; name = "ksshd";
-            } else if (alen >= 4 && arg[0]=='s'&&arg[1]=='s'&&arg[2]=='h'&&arg[3]=='d') {
-                which = "sshd";
-                start = user_sshd_start; end = user_sshd_end; name = "sshd";
-            } else if (alen >= 4 && arg[0]=='f'&&arg[1]=='t'&&arg[2]=='o'&&arg[3]=='p') {
-                which = "ftop";
-                start = user_ftop_start; end = user_ftop_end; name = "ftop";
-            } else if (alen >= 7 && arg[0]=='s'&&arg[1]=='e'&&arg[2]=='c'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') {
-                which = "sectest";
-                start = user_sectest_start; end = user_sectest_end; name = "sectest";
-            }
+            const char* which = 0;
+            if (alen >= 5 && arg[0]=='h'&&arg[1]=='e'&&arg[2]=='l'&&arg[3]=='l'&&arg[4]=='o') which = "hello";
+            else if (alen >= 5 && arg[0]=='d'&&arg[1]=='e'&&arg[2]=='m'&&arg[3]=='o'&&arg[4]=='2') which = "demo2";
+            else if (alen >= 5 && arg[0]=='d'&&arg[1]=='e'&&arg[2]=='m'&&arg[3]=='o'&&arg[4]=='3') which = "demo3";
+            else if (alen >= 8 && arg[0]=='l'&&arg[1]=='a'&&arg[2]=='u'&&arg[3]=='n'&&arg[4]=='c'&&arg[5]=='h'&&arg[6]=='e'&&arg[7]=='r') which = "launcher";
+            else if (alen >= 7 && arg[0]=='a'&&arg[1]=='r'&&arg[2]=='g'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') which = "argtest";
+            else if (alen >= 5 && arg[0]=='h'&&arg[1]=='t'&&arg[2]=='t'&&arg[3]=='p'&&arg[4]=='d') which = "httpd";
+            else if (alen >= 5 && arg[0]=='k'&&arg[1]=='s'&&arg[2]=='s'&&arg[3]=='h'&&arg[4]=='d') which = "ksshd";
+            else if (alen >= 4 && arg[0]=='s'&&arg[1]=='s'&&arg[2]=='h'&&arg[3]=='d') which = "sshd";
+            else if (alen >= 4 && arg[0]=='f'&&arg[1]=='t'&&arg[2]=='o'&&arg[3]=='p') which = "ftop";
+            else if (alen >= 7 && arg[0]=='s'&&arg[1]=='e'&&arg[2]=='c'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') which = "sectest";
             if (!which) {
                 terminal_writestring("\nUsage: runelf hello|demo2|demo3|launcher|argtest|httpd|ksshd|sshd|ftop|sectest");
                 flush_line(); return;
             }
-            size_t sz = (size_t)(end - start);
-            if (sz == 0) {
-                terminal_writestring("\nNo embedded user program");
-                flush_line(); return;
-            }
-            /* Серверные приложения запускаем от root (uid 0). */
             uint16_t spawn_uid = 1000;
-            if ((which[0]=='s'&&which[1]=='s'&&which[2]=='h'&&which[3]=='d') ||
-                (which[0]=='k'&&which[1]=='s'&&which[2]=='s'&&which[3]=='h'&&which[4]=='d'))
-                spawn_uid = 0;
-            int tid = task_spawn_user_uid((const uint8_t*)start, sz, name, spawn_uid);
+            if (!strcmp(which, "sshd") || !strcmp(which, "ksshd")) spawn_uid = 0;
+            char path[64];
+            user_tmp_elf_path(path, sizeof(path), which);
+            int tid = task_spawn_user_file_uid(path, which, spawn_uid);
             terminal_writestring("\nSpawned user task");
             if (tid >= 0) {
                 char tbuf[12]; int tp = 0;
@@ -2660,29 +2651,22 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             flush_line(); return;
         }
         if (len >= 7 && cmd[0]=='p'&&cmd[1]=='t'&&cmd[2]=='y'&&cmd[3]=='r'&&cmd[4]=='u'&&cmd[5]=='n'&&cmd[6]==' ') {
-            extern char user_argtest_start[], user_argtest_end[];
-            extern char user_ptytest_start[], user_ptytest_end[];
-            extern char user_sh_start[], user_sh_end[];
             const char* arg = cmd + 7;
             size_t alen = len - 7;
-            char* start = 0;
-            char* end = 0;
             const char* name = 0;
-            if (alen >= 7 && arg[0]=='a'&&arg[1]=='r'&&arg[2]=='g'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') {
-                start = user_argtest_start; end = user_argtest_end; name = "argtest";
-            } else if (alen >= 7 && arg[0]=='p'&&arg[1]=='t'&&arg[2]=='y'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') {
-                start = user_ptytest_start; end = user_ptytest_end; name = "ptytest";
-            } else if (alen >= 2 && arg[0]=='s'&&arg[1]=='h') {
-                start = user_sh_start; end = user_sh_end; name = "sh";
-            }
-            if (!start) {
+            if (alen >= 7 && arg[0]=='a'&&arg[1]=='r'&&arg[2]=='g'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') name = "argtest";
+            else if (alen >= 7 && arg[0]=='p'&&arg[1]=='t'&&arg[2]=='y'&&arg[3]=='t'&&arg[4]=='e'&&arg[5]=='s'&&arg[6]=='t') name = "ptytest";
+            else if (alen >= 2 && arg[0]=='s'&&arg[1]=='h') name = "sh";
+            if (!name) {
                 terminal_writestring("\nUsage: ptyrun argtest|ptytest|sh");
                 flush_line(); return;
             }
             int pidx = pty_create();
             if (pidx < 0) { terminal_writestring("\npty: no free pty"); flush_line(); return; }
             pty_ref(pidx, 1); /* мастер держит шелл */
-            int ctid = task_spawn_user((const uint8_t*)start, (size_t)(end - start), name);
+            char path[64];
+            user_tmp_elf_path(path, sizeof(path), name);
+            int ctid = task_spawn_user_file(path, name);
             if (ctid < 0) {
                 pty_unref(pidx, 1);
                 terminal_writestring("\npty: spawn failed");

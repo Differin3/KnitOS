@@ -20,6 +20,7 @@ struct open_file {
 static struct open_file g_ofiles[FS_OPEN_MAX];
 
 static int of_alloc(void) {
+    FsGuard guard;
     for (int i = 0; i < FS_OPEN_MAX; i++) {
         if (!g_ofiles[i].used) {
             memset(&g_ofiles[i], 0, sizeof(g_ofiles[i]));
@@ -31,6 +32,7 @@ static int of_alloc(void) {
 }
 
 void fs_ofile_release(int ofile) {
+    FsGuard guard;
     if (ofile >= 0 && ofile < FS_OPEN_MAX) g_ofiles[ofile].used = false;
 }
 
@@ -49,6 +51,7 @@ static int abs_path_from(const char* path, char* abs, size_t abs_sz) {
 }
 
 int vfs_open(const char* path, int flags, uint16_t mode) {
+    FsGuard guard;
     if (!path) return -1;
     char abs[256];
     if (abs_path_from(path, abs, sizeof(abs)) != 0) return -1;
@@ -134,6 +137,7 @@ int vfs_open(const char* path, int flags, uint16_t mode) {
 }
 
 int vfs_openat(int dirfd, const char* path, int flags, uint16_t mode) {
+    FsGuard guard;
     if (!path) return -1;
     if (path[0] == '/') return vfs_open(path, flags, mode);
     if (dirfd < 0) return vfs_open(path, flags, mode);
@@ -154,9 +158,11 @@ int vfs_openat(int dirfd, const char* path, int flags, uint16_t mode) {
     return vfs_open(combined, flags, mode);
 }
 
-int vfs_close(int tfd) { return task_fd_close(tfd); }
+int vfs_close(int tfd) {
+    FsGuard guard; return task_fd_close(tfd); }
 
 int vfs_fread(int tfd, void* buf, size_t size) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;
@@ -183,6 +189,7 @@ int vfs_fread(int tfd, void* buf, size_t size) {
 }
 
 int vfs_fwrite(int tfd, const void* data, size_t size) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;
@@ -211,6 +218,7 @@ int vfs_fwrite(int tfd, const void* data, size_t size) {
 }
 
 int vfs_lseek(int tfd, int32_t offset, int whence) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;
@@ -237,6 +245,7 @@ int vfs_lseek(int tfd, int32_t offset, int whence) {
 }
 
 int vfs_fstat(int tfd, struct fs_stat* st) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;
@@ -247,6 +256,7 @@ int vfs_fstat(int tfd, struct fs_stat* st) {
 }
 
 int vfs_dup(int tfd) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;
@@ -255,6 +265,7 @@ int vfs_dup(int tfd) {
 }
 
 int vfs_dup2(int oldfd, int newfd) {
+    FsGuard guard;
     if (oldfd == newfd) return newfd;
     uint8_t ty = 0;
     int handle = -1;
@@ -266,6 +277,7 @@ int vfs_dup2(int oldfd, int newfd) {
 }
 
 int vfs_fcntl(int tfd, int cmd, int arg) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;
@@ -279,6 +291,7 @@ int vfs_fcntl(int tfd, int cmd, int arg) {
 }
 
 int vfs_fsync(int tfd) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;
@@ -287,6 +300,7 @@ int vfs_fsync(int tfd) {
 }
 
 int vfs_getdents(int tfd, char* buf, size_t size) {
+    FsGuard guard;
     uint8_t ty = 0;
     int handle = -1;
     if (task_fd_get(tfd, &ty, &handle) != 0 || ty != TASK_FD_FILE) return -1;

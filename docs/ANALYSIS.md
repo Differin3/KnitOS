@@ -99,11 +99,11 @@ Sprint 5: финальная очистка и верификация release ca
   xattr, `statvfs`/EXTENDED и `scp -O`.
 - Ядро: `SYS_RENAME (58)`; `SYS_MKDIR` теперь проверяет права через ФС, а не
   только root (demo может создавать файлы в `/home/demo`). `sftp-server.elf`
-  вшит в `boot/user_demo.asm` и `/tmp`.
+  упаковывается в initramfs-модуль `iso/boot/user.img` и при загрузке
+  распаковывается в `/tmp`.
 - Тесты: `ssh-smoke` — PASS (включая sftp/scp), `ci-smoke` — PASS.
-- Ограничение: `.user`-секция и BSS ядра растут (sftp-server ~21 КБ);
-  до границы `ELF_USER_VA_MIN=8 МиБ` остаётся ~110 КБ — при следующем
-  добавлении user-бинарников стоит вынести их из ядра/уменьшить BSS.
+- Позже (P0.1) user-бинарники вынесены из ядра в initramfs-модуль,
+  см. раздел ниже.
 
 ## Инструменты user-shell: nano, grep, rmdir, ls -l (2026-12-23)
 
@@ -116,7 +116,7 @@ Sprint 5: финальная очистка и верификация release ca
 - `user/nano.c` — полноэкранный редактор для raw-PTY: ANSI-экран 80×24,
   буфер 32 КБ, вставка/удаление, Enter/Tab, стрелки, Home/End,
   `^O`/`^S` сохранение, `^X` выход с запросом сохранения при изменениях.
-  Собирается в `/tmp/nano.elf`, вшит в `boot/user_demo.asm`.
+  Собирается в `/tmp/nano.elf`, позже вынесен в initramfs-модуль.
 - `user/sh.c`: `ls [-l]`, `grep [-i] [-n] [-v] <pattern> <file>...`,
   `rmdir <dir>`; help и автодополнение обновлены.
 - `kernel/kernel.cpp`: из команды `date` удалена лишняя строка
@@ -124,8 +124,8 @@ Sprint 5: финальная очистка и верификация release ca
 - Тесты: `ssh-smoke` проверяет `ls -l`, `grep` (обычный, `-n -i`, `-v`),
   `date`, `rmdir` и интерактивный `nano` (вставка `X`, `^O`, `^X`, затем
   `sftp get` сверяет `Xhello\nworld\n`); `ci-smoke` и `ssh-smoke` — PASS.
-- Размер ядра: `size iso/boot/kernel.bin` → text 640199, bss 6604005,
-  до границы 8 МиБ остаётся ~93 КБ.
+- Размер ядра на тот момент: text 640199, bss 6604005; после P0.1
+  userland вынесен в initramfs и запас до 8 МиБ вырос (см. раздел ниже).
 
 ## Публикация в /www и настоящий boot-httpd (2026-12-23)
 
@@ -205,3 +205,26 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   `dist/` (CSS, JS anime/scrollreveal/main, SVG-иконки, шрифты IBM Plex
   Sans), все ссылки локальные. Старый `index.html` сохранён как
   `index.broken.html`; остальные старые файлы не удалялись.
+
+## P0.1/P0.2: initramfs userland и блокировки ФС (2026-12-23)
+
+Цель P0 — «надёжность и вес». User-программы вынесены из образа ядра:
+
+- `tools/pack_user.py` упаковывает 14 ELF (`hello`, `demo2/3`, `launcher`,
+  `argtest`, `ptytest`, `httpd`, `sh`, `ksshd`, `sshd`, `ftop`, `sectest`,
+  `sftp-server`, `nano`) в `iso/boot/user.img` (формат `KUA1`: magic,
+  count, для каждой записи `name_len/data_len/name/data`).
+- `iso/boot/grub/grub.cfg`: добавлен `module2 /boot/user.img`. Ядро находит
+  Multiboot2 module-тег (type 3) и распаковывает файлы в `/tmp` (ramfs).
+  Сервисы, `runelf`/`ptyrun` и `autotest user` читают ELF из
+  `/tmp/<name>.elf` через `task_spawn_user_file_uid`, а не из вшитых
+  символов; `boot/user_demo.asm` больше не входит в сборку.
+- Размер: `size iso/boot/kernel.bin` → text 447019, data 800, bss 6604005
+  (итого 7051824; с базой 1 МиБ до границы 8 МиБ остаётся ~288 КБ вместо
+  ~86 КБ). `iso/boot/user.img` — 204479 Б.
+- MOS-ФС/ramfs/VFS: добавлена глобальная рекурсивная блокировка с
+  RAII-гардом `FsGuard`; сериализует inode-таблицу, bitmap, журнал,
+  ofile-таблицу и ramfs. Сборка переведена на `-fno-exceptions`.
+- Проверено: `ci-smoke` — PASS; `ssh-smoke` — PASS, включая новый стресс:
+  4 параллельные SFTP-сессии загружают 4×8 файлов, после перезагрузки все
+  32 файла совпадают байт-в-байт.

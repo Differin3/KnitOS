@@ -324,11 +324,12 @@ tests/ssh-smoke.sh --skip-build # использовать уже собранн
 - **SFTP/SCP**: добавлен `SYS_RENAME (58)`; `SYS_MKDIR` больше не требует
   root из ring3 — запись в родительский каталог проверяет ФС (поэтому
   `demo` может создавать файлы/каталоги в `/home/demo`, но не в `/`).
-  `user/sftp-server.c` собирается в `/tmp/sftp-server.elf` и вшит в
-  `boot/user_demo.asm`; sshd запускает его для `subsystem "sftp"` через
-  pipe-сессию (`run_pipe_session`, без PTY).
-- **Инструменты user-shell**: добавлен `user/nano.c` (вшит как
-  `/tmp/nano.elf`, raw-PTY + ANSI, 32-КБ буфер); в `user/sh.c` добавлены
+  `user/sftp-server.c` собирается в `user/sftp-server.elf`, упаковывается в
+  initramfs-модуль `iso/boot/user.img` (GRUB `module2`) и при загрузке
+  распаковывается в `/tmp/sftp-server.elf`; sshd запускает его для
+  `subsystem "sftp"` через pipe-сессию (`run_pipe_session`, без PTY).
+- **Инструменты user-shell**: добавлен `user/nano.c` (файл `/tmp/nano.elf`
+  из initramfs, raw-PTY + ANSI, 32-КБ буфер); в `user/sh.c` добавлены
   `ls -l`, `grep`, `rmdir`, обновлён help/автодополнение. В консольной
   команде `date` убрана ошибочно печатавшаяся строка
   `Usage: setdate ...`.

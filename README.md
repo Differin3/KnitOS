@@ -89,7 +89,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 
 | Layer | Location | Notes |
 |-------|----------|-------|
-| Boot | `boot/` | Multiboot2 entry, IDT stubs, embedded user binaries |
+| Boot | `boot/` | Multiboot2 entry, IDT stubs; userland is an initramfs module (`boot/user.img`) |
 | Core kernel | `kernel/` | Main, scheduler, syscalls, VFS, MOS FS |
 | Drivers | `kernel/drivers/` | video, input, timer, power, PCI, storage, network |
 | User programs | `user/` | Freestanding ELF binaries (`hello`, `demo2/3`, `launcher`) |
@@ -102,12 +102,13 @@ Build and run on **Linux or WSL**:
 - `nasm`
 - `gcc` / `g++` with 32-bit multilib (`gcc-multilib`, `g++-multilib`)
 - `binutils` (`ld`)
+- `python3` (packs `user/*.elf` into `iso/boot/user.img`)
 - `grub-pc-bin` / `grub-common` (`grub-mkrescue`) and `xorriso`
 - `qemu-system-i386` (for testing)
 
 ```bash
 # Debian / Ubuntu
-sudo apt install nasm gcc-multilib g++-multilib binutils grub-pc-bin xorriso qemu-system-x86
+sudo apt install nasm gcc-multilib g++-multilib binutils python3 grub-pc-bin xorriso qemu-system-x86
 ```
 
 ## Build
@@ -124,7 +125,9 @@ On Windows, from the project folder:
 build.bat
 ```
 
-**Output:** `myos.iso` and `iso/boot/kernel.bin`.
+**Output:** `myos.iso`, `iso/boot/kernel.bin`, and `iso/boot/user.img`.
+
+User programs (`user/*.elf`) are packed by `tools/pack_user.py` into an initramfs module (`iso/boot/user.img`). GRUB loads it with `module2`, and the kernel extracts it to `/tmp` at boot; the kernel image itself no longer contains user ELFs.
 
 ## Run in QEMU
 

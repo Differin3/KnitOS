@@ -2,6 +2,7 @@
 *.o
 *.iso
 iso/boot/kernel.bin
+iso/boot/user.img
 boot/trampoline.bin
 # user programs are built from user/*.c by the Makefile
 user/*.elf

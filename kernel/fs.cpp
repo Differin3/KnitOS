@@ -33,6 +33,39 @@ static uint16_t g_uid = 0;
 static uint16_t g_gid = 0;
 static uint32_t blocks_used_uid0 = 0;
 
+/* Рекурсивная глобальная блокировка ФС (UP, конкурирующие задачи ждут
+   через sched_yield). Владелец — id текущей задачи; -1 = boot, -2 = свободно. */
+static volatile int g_fs_lock_word = 0;
+static volatile int g_fs_lock_owner = -2;
+static volatile int g_fs_lock_depth = 0;
+
+static int fs_lock_self(void) {
+    if (!sched_ready()) return -1;
+    struct task* cur = sched_current();
+    return cur ? cur->id : -1;
+}
+
+void vfs_global_lock(void) {
+    int self = fs_lock_self();
+    if (g_fs_lock_owner == self) {
+        g_fs_lock_depth++;
+        return;
+    }
+    while (__sync_lock_test_and_set(&g_fs_lock_word, 1) != 0) {
+        sched_yield();
+    }
+    g_fs_lock_owner = self;
+    g_fs_lock_depth = 1;
+}
+
+void vfs_global_unlock(void) {
+    int self = fs_lock_self();
+    if (g_fs_lock_owner != self) return;
+    if (--g_fs_lock_depth > 0) return;
+    g_fs_lock_owner = -2;
+    __sync_lock_release(&g_fs_lock_word);
+}
+
 static int d_read(uint32_t lba, void* buf) { return fs_cache_read_sector(lba, buf); }
 static int d_write(uint32_t lba, const void* buf) { return fs_cache_write_sector(lba, buf); }
 static int d_read_n(uint32_t lba, uint32_t n, void* buf) { return fs_cache_read_sectors(lba, n, buf); }
@@ -112,6 +145,7 @@ static uint32_t fs_alloc_base_sector(void) {
 }
 
 static int fs_alloc_blocks(uint32_t count, uint32_t* start) {
+    FsGuard guard;
     if (!bitmap || count == 0) return -1;
     uint32_t free_run = 0;
     uint32_t base = fs_alloc_base_sector();
@@ -130,6 +164,7 @@ static int fs_alloc_blocks(uint32_t count, uint32_t* start) {
 }
 
 static void fs_free_blocks(uint32_t start, uint32_t count) {
+    FsGuard guard;
     for (uint32_t i = 0; i < count; i++) {
         if (fs_bitmap_test(start + i)) {
             fs_bitmap_set(start + i, 0);
@@ -141,6 +176,7 @@ static void fs_free_blocks(uint32_t start, uint32_t count) {
 /* ---- Journal ---- */
 
 int fs_recover(void) {
+    FsGuard guard;
     if (boot_sector.log_size == 0 || boot_sector.log_next == 0) return 0;
     uint8_t hdr_buf[FS_SECTOR_SIZE];
     if (d_read(boot_sector.log_start_sector, hdr_buf) != 0) return -1;
@@ -191,6 +227,7 @@ static int fs_journal_commit(const uint32_t* lbas, const uint8_t* const* sectors
 }
 
 static int fs_persist_meta(void) {
+    FsGuard guard;
     uint32_t tsec = fs_inode_sectors();
     uint32_t n = 0;
     uint32_t lbas[FS_JOURNAL_MAX_SEC];
@@ -226,9 +263,11 @@ static int fs_persist_meta(void) {
     return fs_cache_sync();
 }
 
-int fs_sync(void) { return fs_persist_meta(); }
+int fs_sync(void) {
+    FsGuard guard; return fs_persist_meta(); }
 
 int fs_journal_selftest(void) {
+    FsGuard guard;
     if (!fs_initialized || boot_sector.log_size < 2) return -1;
     uint8_t scratch[FS_SECTOR_SIZE];
     memset(scratch, 0xA5, sizeof(scratch));
@@ -465,6 +504,7 @@ static int dirent_next(uint32_t off, uint32_t size, const uint8_t* blob,
 }
 
 static int dir_find_name(int dir_ino, const char* name, uint32_t* off_out) {
+    FsGuard guard;
     if (dir_ino <= 0 || dir_ino >= (int)FS_MAX_INODES || !(inodes[dir_ino].flags & FS_FLAG_DIRECTORY)) return -1;
     uint32_t size = dir_logical_size(dir_ino);
     if (size == 0) return -1;
@@ -494,6 +534,7 @@ static int dir_find_name(int dir_ino, const char* name, uint32_t* off_out) {
 }
 
 static int dir_add_entry(int dir_ino, uint32_t child, const char* name) {
+    FsGuard guard;
     size_t nlen = 0;
     while (name[nlen]) nlen++;
     if (nlen == 0 || nlen > FS_FILENAME_LEN) return -1;
@@ -522,6 +563,7 @@ static int dir_add_entry(int dir_ino, uint32_t child, const char* name) {
 }
 
 static int dir_remove_entry(int dir_ino, const char* name) {
+    FsGuard guard;
     uint32_t size = dir_logical_size(dir_ino);
     if (!size) return -1;
     uint8_t* blob = (uint8_t*)malloc(size);
@@ -555,6 +597,7 @@ static int dir_remove_entry(int dir_ino, const char* name) {
 }
 
 static int dir_is_empty(int dir_ino) {
+    FsGuard guard;
     uint32_t size = dir_logical_size(dir_ino);
     if (size == 0) return 1;
     uint8_t* blob = (uint8_t*)malloc(size);
@@ -584,6 +627,7 @@ static int dir_is_empty(int dir_ino) {
 static int fs_follow_if_link(int idx, bool follow, int depth);
 
 static int fs_resolve_component(const char* path, bool follow, int depth) {
+    FsGuard guard;
     if (!path || !path[0]) return -1;
     if (path[0] == '/' && path[1] == 0) return (int)FS_ROOT_INO;
 
@@ -629,6 +673,7 @@ static int fs_resolve_component(const char* path, bool follow, int depth) {
 }
 
 static int fs_follow_if_link(int idx, bool follow, int depth) {
+    FsGuard guard;
     if (idx < 0) return idx;
     if (!follow || !(inodes[idx].flags & FS_FLAG_SYMLINK)) return idx;
     if (depth >= FS_SYMLINK_MAX) return -1;
@@ -644,6 +689,7 @@ static int fs_follow_if_link(int idx, bool follow, int depth) {
 }
 
 int fs_lookup_index(const char* path, bool follow_symlinks) {
+    FsGuard guard;
     if (!fs_initialized || !path) return -1;
     return fs_resolve_component(path, follow_symlinks, 0);
 }
@@ -651,12 +697,14 @@ int fs_lookup_index(const char* path, bool follow_symlinks) {
 bool fs_ready(void) { return fs_initialized; }
 
 const struct fs_inode* fs_entry_at(int idx) {
+    FsGuard guard;
     if (idx <= 0 || idx >= (int)FS_MAX_INODES) return 0;
     if (!(inodes[idx].flags & FS_FLAG_OCCUPIED)) return 0;
     return &inodes[idx];
 }
 
 int fs_access_ok(int idx, int want_write) {
+    FsGuard guard;
     if (idx <= 0 || idx >= (int)FS_MAX_INODES) return -1;
     if (!(inodes[idx].flags & FS_FLAG_OCCUPIED)) return -1;
     uint16_t uid = fs_current_uid();   /* 0 = root (bypass) */
@@ -678,6 +726,7 @@ int fs_access_ok(int idx, int want_write) {
 }
 
 int fs_index_stat(int idx, struct fs_stat* st) {
+    FsGuard guard;
     if (!st || idx <= 0 || idx >= (int)FS_MAX_INODES) return -1;
     if (!(inodes[idx].flags & FS_FLAG_OCCUPIED)) return -1;
     st->size = inodes[idx].size_bytes;
@@ -695,6 +744,7 @@ int fs_index_stat(int idx, struct fs_stat* st) {
 }
 
 int fs_index_read(int idx, uint32_t offset, void* buffer, size_t size) {
+    FsGuard guard;
     if (idx <= 0 || idx >= (int)FS_MAX_INODES || !buffer) return -1;
     if (!(inodes[idx].flags & FS_FLAG_OCCUPIED)) return -1;
     if (inodes[idx].flags & (FS_FLAG_FIFO | FS_FLAG_SOCK | FS_FLAG_BLK | FS_FLAG_CHR))
@@ -739,6 +789,7 @@ int fs_index_read(int idx, uint32_t offset, void* buffer, size_t size) {
 }
 
 int fs_index_truncate(int idx, uint32_t new_size) {
+    FsGuard guard;
     if (idx <= 0 || idx >= (int)FS_MAX_INODES) return -1;
     if (!(inodes[idx].flags & FS_FLAG_OCCUPIED)) return -1;
     if (fs_access_ok(idx, 1) != 0) return -1;
@@ -757,6 +808,7 @@ int fs_index_truncate(int idx, uint32_t new_size) {
 }
 
 int fs_index_write(int idx, uint32_t offset, const void* data, size_t size) {
+    FsGuard guard;
     if (idx <= 0 || idx >= (int)FS_MAX_INODES || (!data && size)) return -1;
     if (!(inodes[idx].flags & FS_FLAG_OCCUPIED)) return -1;
     if (inodes[idx].flags & (FS_FLAG_FIFO | FS_FLAG_SOCK | FS_FLAG_BLK | FS_FLAG_CHR))
@@ -793,12 +845,14 @@ int fs_index_write(int idx, uint32_t offset, const void* data, size_t size) {
 }
 
 static int fs_alloc_inode(void) {
+    FsGuard guard;
     for (int i = 1; i < (int)FS_MAX_INODES; i++)
         if (!(inodes[i].flags & FS_FLAG_OCCUPIED)) return i;
     return -1;
 }
 
 static int fs_parent_and_name(const char* path, int* parent_out, char* name_out) {
+    FsGuard guard;
     if (!path || path[0] != '/') return -1;
     const char* slash = strrchr(path, '/');
     if (!slash) return -1;
@@ -822,6 +876,7 @@ static int fs_parent_and_name(const char* path, int* parent_out, char* name_out)
 }
 
 int fs_create_file(const char* path, uint16_t mode) {
+    FsGuard guard;
     if (!fs_initialized) return -1;
     if (fs_lookup_index(path, false) >= 0) return -1;
     int parent;
@@ -870,6 +925,7 @@ static bool fs_layout_valid(void) {
 }
 
 int fs_fsck(bool repair) {
+    FsGuard guard;
     if (!fs_initialized) return -1;
     int errors = 0;
     int repaired = 0;
@@ -985,7 +1041,8 @@ int fs_fsck(bool repair) {
     return repair ? repaired : errors;
 }
 
-int fs_check_integrity(void) { return fs_fsck(false); }
+int fs_check_integrity(void) {
+    FsGuard guard; return fs_fsck(false); }
 
 /* Каталог /www по умолчанию принадлежит root (0755), но публиковать
    страницы должен уметь обычный пользователь demo (uid/gid 1000): boot-
@@ -993,6 +1050,7 @@ int fs_check_integrity(void) { return fs_fsck(false); }
    дефолтного состояния (root + стандартные права), чтобы не затирать
    осознанно выставленные права. */
 static void fs_fix_www_permissions(void) {
+    FsGuard guard;
     if (!fs_initialized) return;
     int changed = 0;
     int idx = fs_lookup_index("/www", false);
@@ -1116,6 +1174,7 @@ int fs_init(int disk_id) {
 }
 
 int fs_open(const char* filename, uint32_t* size) {
+    FsGuard guard;
     int idx = fs_lookup_index(filename, true);
     if (idx < 0) return -1;
     if (inodes[idx].flags & FS_FLAG_DIRECTORY) return -1;
@@ -1124,12 +1183,14 @@ int fs_open(const char* filename, uint32_t* size) {
 }
 
 int fs_read(const char* filename, void* buffer, size_t size) {
+    FsGuard guard;
     int idx = fs_lookup_index(filename, true);
     if (idx < 0) return -1;
     return fs_index_read(idx, 0, buffer, size);
 }
 
 int fs_write(const char* filename, const void* data, size_t size) {
+    FsGuard guard;
     if (!fs_initialized) return -1;
     if (!bitmap && fs_load_bitmap() != 0) return -1;
     int idx = fs_lookup_index(filename, false);
@@ -1144,12 +1205,14 @@ int fs_write(const char* filename, const void* data, size_t size) {
 }
 
 int fs_truncate(const char* path, uint32_t new_size) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, true);
     if (idx < 0) return -1;
     return fs_index_truncate(idx, new_size);
 }
 
 int fs_list_dir(const char* path, char* buffer, size_t buffer_size) {
+    FsGuard guard;
     if (!fs_initialized || !buffer || buffer_size == 0) return -1;
     int dir = (int)FS_ROOT_INO;
     if (path && !(path[0] == '/' && path[1] == 0) && path[0]) {
@@ -1196,6 +1259,7 @@ int fs_list_dir(const char* path, char* buffer, size_t buffer_size) {
 }
 
 int fs_readdir(const char* path, uint32_t* offp, char* name_out, size_t name_cap, uint32_t* ino_out) {
+    FsGuard guard;
     if (!offp || !name_out || name_cap == 0) return -1;
     int dir = (int)FS_ROOT_INO;
     if (path && !(path[0] == '/' && path[1] == 0)) {
@@ -1240,6 +1304,7 @@ int fs_readdir(const char* path, uint32_t* offp, char* name_out, size_t name_cap
 }
 
 int fs_delete(const char* filename) {
+    FsGuard guard;
     if (!fs_initialized) return -1;
     int idx = fs_lookup_index(filename, false);
     if (idx < 0 || idx == (int)FS_ROOT_INO) return -1;
@@ -1265,6 +1330,7 @@ int fs_delete(const char* filename) {
 }
 
 int fs_link(const char* oldpath, const char* newpath) {
+    FsGuard guard;
     if (!fs_initialized) return -1;
     int idx = fs_lookup_index(oldpath, false);
     if (idx < 0) return -1;
@@ -1281,6 +1347,7 @@ int fs_link(const char* oldpath, const char* newpath) {
 }
 
 int fs_rename(const char* old_path, const char* new_path) {
+    FsGuard guard;
     if (!fs_initialized) return -1;
     int idx = fs_lookup_index(old_path, false);
     if (idx < 0) return -1;
@@ -1300,12 +1367,14 @@ int fs_rename(const char* old_path, const char* new_path) {
 }
 
 int fs_stat(const char* path, struct fs_stat* st) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0) return -1;
     return fs_index_stat(idx, st);
 }
 
 int fs_chmod(const char* path, uint16_t mode) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0) return -1;
     uint16_t uid = fs_current_uid();
@@ -1316,6 +1385,7 @@ int fs_chmod(const char* path, uint16_t mode) {
 }
 
 int fs_chown(const char* path, uint16_t uid, uint16_t gid) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0) return -1;
     if (fs_current_uid() != 0) return -1;
@@ -1326,6 +1396,7 @@ int fs_chown(const char* path, uint16_t uid, uint16_t gid) {
 }
 
 int fs_chgrp(const char* path, uint16_t gid) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0) return -1;
     uint16_t uid = fs_current_uid();
@@ -1337,6 +1408,7 @@ int fs_chgrp(const char* path, uint16_t gid) {
 }
 
 int fs_touch(const char* path) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0) {
         idx = fs_create_file(path, FS_MODE_FILE);
@@ -1348,6 +1420,7 @@ int fs_touch(const char* path) {
 }
 
 int fs_symlink(const char* target, const char* linkpath) {
+    FsGuard guard;
     if (!target || !linkpath) return -1;
     if (fs_lookup_index(linkpath, false) >= 0) return -1;
     int idx = fs_create_file(linkpath, FS_MODE_LINK);
@@ -1367,6 +1440,7 @@ int fs_symlink(const char* target, const char* linkpath) {
 }
 
 int fs_readlink(const char* path, char* buf, size_t buf_size) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0 || !(inodes[idx].flags & FS_FLAG_SYMLINK)) return -1;
     if (!buf || buf_size == 0) return -1;
@@ -1383,6 +1457,7 @@ int fs_readlink(const char* path, char* buf, size_t buf_size) {
 }
 
 int fs_get_disk_usage(uint32_t* total_bytes, uint32_t* used_bytes, uint32_t* free_bytes) {
+    FsGuard guard;
     if (!fs_initialized) return -1;
     uint32_t total = boot_sector.total_sectors * FS_SECTOR_SIZE;
     uint32_t used_sec = 0;
@@ -1396,6 +1471,7 @@ int fs_get_disk_usage(uint32_t* total_bytes, uint32_t* used_bytes, uint32_t* fre
 }
 
 int fs_resolve_path(const char* path, int* disk_id, char* filename) {
+    FsGuard guard;
     if (disk_id) *disk_id = 0;
     if (!filename) return -1;
     const char* p = path;
@@ -1407,6 +1483,7 @@ int fs_resolve_path(const char* path, int* disk_id, char* filename) {
 }
 
 int fs_create_dir(const char* path) {
+    FsGuard guard;
     if (!fs_initialized || !path) return -1;
     char copy[256];
     size_t n = 0;
@@ -1461,6 +1538,7 @@ int fs_create_dir(const char* path) {
 }
 
 int fs_rm_rf(const char* path) {
+    FsGuard guard;
     if (!path || (path[0] == '/' && path[1] == 0)) return -1;
     struct fs_stat st;
     if (fs_stat(path, &st) != 0) return -1;
@@ -1495,6 +1573,7 @@ int fs_rm_rf(const char* path) {
 
 /* Minimal xattr: one sector, records name\0value\0 ... */
 int fs_setxattr(const char* path, const char* name, const void* val, size_t size) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0 || !name) return -1;
     if (!inodes[idx].xattr_lba) {
@@ -1521,6 +1600,7 @@ int fs_setxattr(const char* path, const char* name, const void* val, size_t size
 }
 
 int fs_getxattr(const char* path, const char* name, void* buf, size_t size) {
+    FsGuard guard;
     int idx = fs_lookup_index(path, false);
     if (idx < 0 || !name || !inodes[idx].xattr_lba) return -1;
     uint8_t sec[FS_SECTOR_SIZE];

@@ -18,6 +18,7 @@ static struct ram_node nodes[RAMFS_MAX_NODES];
 static bool ready;
 
 void ramfs_init(void) {
+    FsGuard guard;
     memset(nodes, 0, sizeof(nodes));
     nodes[0].used = true;
     nodes[0].is_dir = true;
@@ -71,6 +72,7 @@ static int ram_alloc(void) {
 }
 
 int ramfs_lookup(const char* path, bool follow) {
+    FsGuard guard;
     (void)follow;
     if (!ready) return -1;
     char rel[128];
@@ -97,6 +99,7 @@ int ramfs_lookup(const char* path, bool follow) {
 }
 
 int ramfs_stat(const char* path, struct fs_stat* st) {
+    FsGuard guard;
     int idx = ramfs_lookup(path, false);
     if (idx < 0 || !st) return -1;
     memset(st, 0, sizeof(*st));
@@ -109,6 +112,7 @@ int ramfs_stat(const char* path, struct fs_stat* st) {
 }
 
 int ramfs_read(const char* path, void* buf, size_t size) {
+    FsGuard guard;
     int idx = ramfs_lookup(path, true);
     if (idx < 0 || nodes[idx].is_dir) return -1;
     if (size > nodes[idx].size) size = nodes[idx].size;
@@ -117,6 +121,7 @@ int ramfs_read(const char* path, void* buf, size_t size) {
 }
 
 int ramfs_write(const char* path, const void* data, size_t size) {
+    FsGuard guard;
     int idx = ramfs_lookup(path, false);
     if (idx < 0) {
         if (ramfs_create_file(path, FS_MODE_FILE) != 0) return -1;
@@ -132,6 +137,7 @@ int ramfs_write(const char* path, const void* data, size_t size) {
 }
 
 int ramfs_read_at(const char* path, uint32_t offset, void* buf, size_t size) {
+    FsGuard guard;
     int idx = ramfs_lookup(path, true);
     if (idx < 0 || nodes[idx].is_dir) return -1;
     if (offset >= nodes[idx].size) return 0;
@@ -142,6 +148,7 @@ int ramfs_read_at(const char* path, uint32_t offset, void* buf, size_t size) {
 }
 
 int ramfs_write_at(const char* path, uint32_t offset, const void* data, size_t size) {
+    FsGuard guard;
     int idx = ramfs_lookup(path, true);
     if (idx < 0 || nodes[idx].is_dir) return -1;
     if (offset > RAMFS_FILE_MAX || size > (size_t)(RAMFS_FILE_MAX - offset)) return -1;
@@ -153,6 +160,7 @@ int ramfs_write_at(const char* path, uint32_t offset, const void* data, size_t s
 }
 
 int ramfs_list(const char* path, char* buf, size_t size) {
+    FsGuard guard;
     int dir = ramfs_lookup(path, true);
     if (dir < 0 || !nodes[dir].is_dir || !buf || size == 0) return -1;
     size_t pos = 0;
@@ -169,6 +177,7 @@ int ramfs_list(const char* path, char* buf, size_t size) {
 }
 
 int ramfs_mkdir(const char* path) {
+    FsGuard guard;
     if (ramfs_lookup(path, false) >= 0) return 0;
     char rel[128];
     ramfs_strip_tmp(path, rel, sizeof(rel));
@@ -203,6 +212,7 @@ int ramfs_mkdir(const char* path) {
 }
 
 int ramfs_create_file(const char* path, uint16_t mode) {
+    FsGuard guard;
     if (ramfs_lookup(path, false) >= 0) return 0;
     char parent_path[128];
     size_t len = 0;
@@ -231,6 +241,7 @@ int ramfs_create_file(const char* path, uint16_t mode) {
 }
 
 int ramfs_unlink(const char* path) {
+    FsGuard guard;
     int idx = ramfs_lookup(path, false);
     if (idx <= 0) return -1;
     if (nodes[idx].is_dir) {
@@ -242,6 +253,7 @@ int ramfs_unlink(const char* path) {
 }
 
 int ramfs_mount_tmp(void) {
+    FsGuard guard;
     if (!ready) ramfs_init();
     /* Register mount point type 1 = ramfs */
     extern int mount_register(const char* path, int disk_id, uint8_t fs_type);
