@@ -129,7 +129,7 @@ int ramfs_write(const char* path, const void* data, size_t size) {
         if (idx < 0) return -1;
     }
     if (nodes[idx].is_dir) return -1;
-    if (size > RAMFS_FILE_MAX) size = RAMFS_FILE_MAX;
+    if (size > RAMFS_FILE_MAX) return -1;   /* no silent truncation */
     memcpy(nodes[idx].data, data, size);
     nodes[idx].size = (uint32_t)size;
     nodes[idx].mtime = fs_now();

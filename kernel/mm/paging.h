@@ -25,6 +25,8 @@ void paging_free_dir(uint32_t cr3);
    конкретного ring3-процесса и его стека). */
 void paging_mark_user_pde(uint32_t cr3, uint32_t pde_index);
 void paging_clear_user_pde(uint32_t cr3, uint32_t pde_index);
+/* Пометить PDE user и выставить/снять RW (W^X без PAE/NX: код read-only). */
+void paging_set_user_pde_writable(uint32_t cr3, uint32_t pde_index, int writable);
 
 /* Сделать user-PDE приватным: скопировать текущее (identity) содержимое
    4MB-страницы в новый физический кадр и перенаправить PDE на него.

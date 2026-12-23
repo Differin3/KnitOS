@@ -74,6 +74,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - `ping`, `traceroute`, `tcpdump`, `ifconfig`
 
 **Users, security & shell**
+- W^X userland: code/rodata are read-only, data/stack live in a separate 4 MiB page directory entry and are non-executable via a 12 MiB user CS limit; ELF loader rejects RWX segments
 - User accounts (`/etc/passwd`, `/etc/shadow`, `/etc/group`)
 - Salted password hashing, login screen at boot
 - POSIX-style permissions (owner/group/other)

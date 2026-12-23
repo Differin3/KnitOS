@@ -23,6 +23,13 @@ extern "C" {
 /* Логирует необработанное исключение CPU и останавливает ядро. */
 extern "C" void exception_handler(uint32_t* f) {
     struct task* cur = sched_current();
+    /* Исключение из ring3 (например #GP при попытке исполнить данные/стек
+       за лимитом user CS) не должно ронять ядро — убиваем задачу. */
+    if ((f[3] & 3u) == 3u && cur && cur->is_user) {
+        log_fmt3(LOG_ERR, "exc", "user exception killed",
+                 "vec", f[0], "eip", f[2], "tid", (uint32_t)cur->id);
+        task_exit();
+    }
     debugf("\n[EXC] vec=%d err=%x eip=%x cs=%x efl=%x cur=%d/%s\n",
            f[0], f[1], f[2], f[3], f[4],
            cur ? cur->id : -1, cur ? cur->name : "?");

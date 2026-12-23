@@ -260,12 +260,21 @@ int task_spawn_user_uid(const uint8_t* elf_img, size_t elf_len, const char* name
             return -6;
         }
         for (uint32_t va = lo & ~(USER_STACK_SLOT_STEP - 1u); va < hi; va += USER_STACK_SLOT_STEP) {
-            paging_mark_user_pde(dir, va >> 22);
+            uint32_t pde = va >> 22;
+            paging_mark_user_pde(dir, pde);
             /* Приватный кадр под код/данные: иначе второе user-приложение
                затрёт код первого по общему адресу 0x800000. */
-            paging_privatize_user_pde(dir, va >> 22);
+            if (paging_privatize_user_pde(dir, pde) != 0) {
+                task_resources_cleanup(t->id);
+                t->state = TASK_UNUSED;
+                return -6;
+            }
+            /* W^X: PDE кода/rodata — read-only, PDE данных — writable. */
+            int writable = 0;
+            if (elf32_user_pde_writable(elf_img, elf_len, pde, &writable) == 0)
+                paging_set_user_pde_writable(dir, pde, writable);
         }
-        paging_mark_user_pde(dir, (t->user_stack - USER_STACK_SLOT_STEP) >> 22);
+        paging_set_user_pde_writable(dir, user_stack_slot_pde(slot), 1);
     }
 
     log_fmt3(LOG_INFO, "sched", "spawn_user", "id", (uint32_t)t->id,
@@ -331,24 +340,42 @@ int task_exec_user_argv(const char* path, int argc, const char* const* argv) {
         free(elf);
         return -7;
     }
+    /* Сделать целевые PDE приватными ДО записи нового образа: exec идёт в
+       текущем CR3, а данные теперь живут в отдельном PDE 3 и могли быть
+       identity-страницами. После смены PDE нужен сброс TLB. */
+    for (uint32_t va = lo & ~(USER_STACK_SLOT_STEP - 1u); va < hi; va += USER_STACK_SLOT_STEP) {
+        if (paging_privatize_user_pde(t->cr3, va >> 22) != 0) {
+            free(elf);
+            return -10;
+        }
+    }
+    paging_load_cr3(t->cr3);
+
     uint32_t entry = 0;
     if (elf32_load(elf, st.size, &entry) != 0 || entry == 0) {
         free(elf);
         return -8;
     }
-    free(elf);
 
-    /* Приватная модель: 0x800000 — уже приватный кадр этой задачи, и
-       elf32_load перезаписал его новым образом (не освобождаем!).
-       Помечаем сегменты нового образа user, освобождаем только старый
-       стек-кадр и берём новый. */
+    /* Приватная модель: elf32_load перезаписал приватные PDE этой задачи
+       (kernel пишет при CR0.WP=0). Помечаем сегменты нового образа user,
+       выставляем W^X-права, освобождаем старый стек-кадр. */
     for (uint32_t va = lo & ~(USER_STACK_SLOT_STEP - 1u); va < hi; va += USER_STACK_SLOT_STEP) {
-        paging_mark_user_pde(t->cr3, va >> 22);
+        uint32_t pde = va >> 22;
+        int writable = 0;
+        if (elf32_user_pde_writable(elf, st.size, pde, &writable) == 0)
+            paging_set_user_pde_writable(t->cr3, pde, writable);
+        else
+            paging_set_user_pde_writable(t->cr3, pde, 0);
     }
+    free(elf);
     int nslot = user_stack_slot_alloc();
     if (nslot < 0) return -9;   /* все слоты заняты — не портим текущий стек */
-    if (t->user_stack) {
-        paging_free_pde_frame(t->cr3, (t->user_stack - USER_STACK_SLOT_STEP) >> 22);
+    /* Для forked-задачи t->user_stack — это ESP внутри слота, а не его
+       вершина: вычислять PDE как (ESP-4MB)>>22 нельзя (попадали в PDE
+       данных и сбрасывали его). Берём слот напрямую. */
+    if (t->user_stack && t->stack_slot >= 0) {
+        paging_free_pde_frame(t->cr3, user_stack_slot_pde(t->stack_slot));
     }
     user_stack_slot_release(t->stack_slot);
     t->stack_slot = nslot;

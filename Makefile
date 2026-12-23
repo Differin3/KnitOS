@@ -141,17 +141,17 @@ boot/trampoline_blob.o: boot/trampoline_blob.asm boot/trampoline.bin
 user/hello.elf: $(USER_HELLO_SRC) user/syscall.h user/link.ld
 	$(CC) -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/hello.o $(USER_HELLO_SRC)
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 -o user/hello.elf user/hello.o
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 -o user/hello.elf user/hello.o
 
 user/demo2.elf: $(USER_DEMO2_SRC) user/syscall.h user/link.ld
 	$(CC) -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/demo2.o $(USER_DEMO2_SRC)
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 -o user/demo2.elf user/demo2.o
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 -o user/demo2.elf user/demo2.o
 
 user/demo3.elf: $(USER_DEMO3_SRC) user/syscall.h user/link.ld
 	$(CC) -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/demo3.o $(USER_DEMO3_SRC)
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 -o user/demo3.elf user/demo3.o
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 -o user/demo3.elf user/demo3.o
 
 # ---- user-space library (libk) + crt0 + M1 test app ----
 USER_CFLAGS = -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
@@ -175,58 +175,58 @@ user/lib/crypto.o: user/lib/crypto.c user/lib/libk.h user/syscall.h
 
 user/argtest.elf: user/argtest.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/argtest.o user/argtest.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/argtest.elf user/crt0.o user/argtest.o $(USER_LIB_OBJ)
 
 user/ptytest.elf: user/ptytest.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/ptytest.o user/ptytest.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/ptytest.elf user/crt0.o user/ptytest.o $(USER_LIB_OBJ)
 
 user/httpd.elf: user/httpd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/httpd.o user/httpd.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/httpd.elf user/crt0.o user/httpd.o $(USER_LIB_OBJ)
 
 user/sh.elf: user/sh.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/sh.o user/sh.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/sh.elf user/crt0.o user/sh.o $(USER_LIB_OBJ)
 
 user/ksshd.elf: user/ksshd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/ksshd.o user/ksshd.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/ksshd.elf user/crt0.o user/ksshd.o $(USER_LIB_OBJ)
 
 user/sshd.elf: user/sshd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/sshd.o user/sshd.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/sshd.elf user/crt0.o user/sshd.o $(USER_LIB_OBJ)
 
 user/sftp-server.elf: user/sftp-server.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/sftp-server.o user/sftp-server.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/sftp-server.elf user/crt0.o user/sftp-server.o $(USER_LIB_OBJ)
 
 user/nano.elf: user/nano.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/nano.o user/nano.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/nano.elf user/crt0.o user/nano.o $(USER_LIB_OBJ)
 
 user/ftop.elf: user/ftop.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/ftop.o user/ftop.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/ftop.elf user/crt0.o user/ftop.o $(USER_LIB_OBJ)
 
 user/sectest.elf: user/sectest.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/sectest.o user/sectest.c
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 \
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/sectest.elf user/crt0.o user/sectest.o $(USER_LIB_OBJ)
 
 user/launcher.elf: $(USER_LAUNCHER_SRC) user/syscall.h user/link.ld
 	$(CC) -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/launcher.o $(USER_LAUNCHER_SRC)
-	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x1000 -o user/launcher.elf user/launcher.o
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 -o user/launcher.elf user/launcher.o
 
 kernel/elf.o: $(ELF_SRC) kernel/elf.h kernel/serial_log.h
 	$(CC) $(CFLAGS) -c -o kernel/elf.o $(ELF_SRC)

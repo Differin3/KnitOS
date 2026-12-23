@@ -82,6 +82,20 @@ int elf32_load(const uint8_t* img, size_t len, uint32_t* out_entry) {
         if (vaddr + memsz <= vaddr || vaddr + memsz > ELF_USER_VA_MAX) return -11;
         if (!elf32_bounds_ok(img, len, off, filesz)) return -12;
 
+        /* W^X-политика загрузчика: никаких RWX-сегментов; исполняемый код
+           обязан лежать ниже 12 МиБ (лимит пользовательского CS), writable
+           данные — в отдельном PDE [12MiB,16MiB), до стека. */
+        uint32_t flags = ph[i].p_flags;
+        if ((flags & ELF_PF_W) && (flags & ELF_PF_X)) return -13;
+        if (flags & ELF_PF_X) {
+            if (vaddr < ELF_USER_VA_MIN || vaddr + memsz > ELF_USER_CODE_LIMIT)
+                return -14;
+        }
+        if (flags & ELF_PF_W) {
+            if (vaddr < ELF_USER_CODE_LIMIT || vaddr + memsz > ELF_USER_DATA_LIMIT)
+                return -15;
+        }
+
         uint8_t* dst = (uint8_t*)vaddr;
         const uint8_t* src = img + off;
         for (uint32_t j = 0; j < filesz; j++) dst[j] = src[j];
@@ -114,5 +128,24 @@ int elf32_user_ranges(const uint8_t* img, size_t len, uint32_t* lo_out, uint32_t
     if (hi == 0) return -4;
     *lo_out = lo;
     *hi_out = hi;
+    return 0;
+}
+
+int elf32_user_pde_writable(const uint8_t* img, size_t len,
+                            uint32_t pde_index, int* writable) {
+    if (elf32_validate(img, len) != 0 || !writable) return -1;
+    *writable = 0;
+    const struct elf32_ehdr* h = (const struct elf32_ehdr*)img;
+    const struct elf32_phdr* ph = (const struct elf32_phdr*)(img + h->e_phoff);
+    for (uint32_t i = 0; i < h->e_phnum; i++) {
+        if (ph[i].p_type != PT_LOAD || ph[i].p_memsz == 0) continue;
+        uint32_t start = ph[i].p_vaddr;
+        uint32_t end = start + ph[i].p_memsz;
+        if (end <= start || end > ELF_USER_VA_MAX) continue;
+        if (pde_index >= (start >> 22) && pde_index <= ((end - 1) >> 22) &&
+            (ph[i].p_flags & ELF_PF_W)) {
+            *writable = 1;
+        }
+    }
     return 0;
 }

@@ -14,6 +14,10 @@ import os
 import struct
 import sys
 
+# Must match RAMFS_FILE_MAX in kernel/ramfs.h: ramfs rejects larger files
+# instead of silently truncating them.
+MAX_FILE_BYTES = 32768
+
 
 def main():
     if len(sys.argv) < 3:
@@ -36,6 +40,10 @@ def main():
             data = f.read()
         if not data or len(name) > 63:
             print("pack_user: bad file %s" % path, file=sys.stderr)
+            return 1
+        if len(data) > MAX_FILE_BYTES:
+            print("pack_user: %s is %d bytes (ramfs limit %d)" %
+                  (path, len(data), MAX_FILE_BYTES), file=sys.stderr)
             return 1
         entries.append((name.encode("utf-8"), data))
 

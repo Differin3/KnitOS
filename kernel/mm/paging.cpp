@@ -1,4 +1,5 @@
 #include "mm/paging.h"
+#include "elf.h"
 #include "serial_log.h"
 #include "idt.h"
 #include "sched/task.h"
@@ -87,7 +88,9 @@ static void gdt_install(void) {
     gdt_set(0, 0, 0, 0, 0);
     gdt_set(1, 0, 0xFFFFF, 0x9A, 0xCF); /* kernel code 0x08 */
     gdt_set(2, 0, 0xFFFFF, 0x92, 0xCF); /* kernel data 0x10 */
-    gdt_set(3, 0, 0xFFFFF, 0xFA, 0xCF); /* user code 0x18 */
+    /* W^X: user CS limit = 12 МиБ. Код/rodata — ниже лимита (PDE 2),
+       данные и стек — выше, поэтому исполнение данных даёт #GP. */
+    gdt_set(3, 0, (ELF_USER_CODE_LIMIT >> 12) - 1, 0xFA, 0xCF); /* user code 0x18 */
     gdt_set(4, 0, 0xFFFFF, 0xF2, 0xCF); /* user data 0x20 */
 
     for (unsigned i = 0; i < sizeof(g_tss) / 4; i++) ((uint32_t*)&g_tss)[i] = 0;
@@ -182,6 +185,15 @@ void paging_mark_user_pde(uint32_t cr3, uint32_t pde_index) {
     uint32_t* dir = paging_dir_ptr(cr3);
     if (!dir || pde_index >= PAGE_DIR_ENTRIES) return;
     dir[pde_index] |= PDE_USER;
+}
+
+void paging_set_user_pde_writable(uint32_t cr3, uint32_t pde_index, int writable) {
+    uint32_t* dir = paging_dir_ptr(cr3);
+    if (!dir || pde_index >= PAGE_DIR_ENTRIES) return;
+    uint32_t e = dir[pde_index] | PDE_USER;
+    if (writable) e |= PDE_RW;
+    else e &= ~(uint32_t)PDE_RW;
+    dir[pde_index] = e;
 }
 
 void paging_clear_user_pde(uint32_t cr3, uint32_t pde_index) {
