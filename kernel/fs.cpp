@@ -1075,9 +1075,38 @@ static void fs_fix_www_permissions(void) {
     }
 }
 
+/* Если диск размечен MBR и содержит раздел типа 0x7F, работаем с MOS-ФС
+   внутри этого раздела (установленный на диск KnitOS). Raw-диск без MBR
+   продолжает работать как раньше — ФС с сектора 0. */
+static uint32_t fs_le32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void fs_detect_partition(void) {
+    disk_partition_reset();
+    uint8_t mbr[512];
+    if (disk_read_sector(0, mbr) != 0) return;
+    if (mbr[510] != 0x55 || mbr[511] != 0xAA) return;
+    uint32_t disk_total = disk_get_size_sectors();
+    for (int i = 0; i < 4; i++) {
+        const uint8_t* e = mbr + 446 + i * 16;
+        if (e[4] != 0x7F) continue;   /* KnitOS MOS partition */
+        uint32_t start = fs_le32(e + 8);
+        uint32_t count = fs_le32(e + 12);
+        if (start == 0 || count < 64) continue;
+        if (disk_total && (start > disk_total || count > disk_total - start)) continue;
+        disk_partition_set(start, count);
+        log_fmt3(LOG_INFO, "fs", "installed MOS partition",
+                 "start", start, "sectors", count, "x", 0u);
+        return;
+    }
+}
+
 int fs_init(int disk_id) {
     if (disk_id >= 0 && disk_select(disk_id) != 0) return -1;
     if (fs_initialized) return 0;
+    fs_detect_partition();
     fs_cache_init();
 
     log_msg(LOG_INFO, "fs", "init read superblock");

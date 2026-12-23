@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.2.5-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.3.0-informational.svg)](#)
 
 **English · [Русский](README.ru.md)**
 
@@ -23,6 +23,7 @@
 - [Requirements](#requirements)
 - [Build](#build)
 - [Run in QEMU](#run-in-qemu)
+- [Install to disk](#install-to-disk)
 - [First boot & login](#first-boot--login)
 - [Shell reference](#shell-reference)
 - [Publishing a website](#publishing-a-website)
@@ -39,7 +40,7 @@ KnitOS is a monolithic **32-bit x86** kernel that boots via **GRUB Multiboot2** 
 It targets both **VGA text mode** and **framebuffer** consoles, runs in QEMU, and can be exercised over a **serial console** (`COM1`) — which makes it easy to script and test.
 
 ```
-KnitOS 0.2.5 (dev-disk-AHCI-PCI)
+KnitOS 0.3.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Features
@@ -104,12 +105,13 @@ Build and run on **Linux or WSL**:
 - `gcc` / `g++` with 32-bit multilib (`gcc-multilib`, `g++-multilib`)
 - `binutils` (`ld`)
 - `python3` (packs `user/*.elf` into `iso/boot/user.img`)
-- `grub-pc-bin` / `grub-common` (`grub-mkrescue`) and `xorriso`
+- `e2fsprogs` (`mke2fs -d`, for the disk installer)
+- `grub-pc-bin` / `grub-common` (`grub-mkrescue`, `grub-mkimage`) and `xorriso`
 - `qemu-system-i386` (for testing)
 
 ```bash
 # Debian / Ubuntu
-sudo apt install nasm gcc-multilib g++-multilib binutils python3 grub-pc-bin xorriso qemu-system-x86
+sudo apt install nasm gcc-multilib g++-multilib binutils python3 e2fsprogs grub-pc-bin xorriso qemu-system-x86
 ```
 
 ## Build
@@ -131,10 +133,11 @@ build.bat
 User programs (`user/*.elf`) are packed by `tools/pack_user.py` into an initramfs module (`iso/boot/user.img`). GRUB loads it with `module2`, and the kernel extracts it to `/tmp` at boot; the kernel image itself no longer contains user ELFs.
 
 ```bash
-make release    # build + dist/knitos-<version>-{x86.iso,kernel.bin,user.img} + SHA256SUMS
+make install-disk # build dist/knitos-<version>-x86.img
+make release      # build + dist/knitos-<version>-{x86.iso,x86.img,kernel.bin,user.img} + SHA256SUMS
 ```
 
-CI runs `ci-smoke` at 128 MB and 512 MB (override with `MEM_MB=...`) and `ssh-smoke` at 256 MB.
+CI runs `ci-smoke` at 128 MB and 512 MB (override with `MEM_MB=...`), `ssh-smoke` at 256 MB and `install-smoke`.
 
 ## Run in QEMU
 
@@ -171,6 +174,31 @@ qemu-system-i386 -cdrom myos.iso -drive file=myos.img,if=ide,index=0,media=disk 
 Serial output is mirrored to `logs/qemu-serial.log` (boot banner, shell commands, driver events, network traces).
 
 > **Windows helpers:** `run-qemu.bat`, `run-qemu-ahci.bat`, `run-qemu-ide.bat`, `view-log.bat`.
+
+## Install to disk
+
+`make install-disk` (or `make release`) creates `dist/knitos-<version>-x86.img`, a
+BIOS-bootable disk image. Layout:
+
+- MBR with GRUB `boot.img`/`core.img` (sectors 1..2047 are the GRUB gap);
+- partition 1 (ext2, from LBA 2048): `/boot/kernel.bin`, `/boot/user.img`,
+  `/boot/grub/grub.cfg` and GRUB modules;
+- partition 2 (MBR type `0x7F`): raw MOS filesystem, formatted on first boot.
+
+The kernel detects the `0x7F` partition in `fs_init()` and uses it through a
+sector offset; disks without MBR keep the old whole-disk layout. Boot the
+image directly (no ISO):
+
+```bash
+qemu-system-i386 -m 256 -display none -serial stdio -boot c \
+  -drive file=dist/knitos-0.3.0-x86.img,if=none,format=raw,id=disk0 \
+  -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
+  -netdev user,id=net0 -device rtl8139,netdev=net0
+```
+
+On Proxmox attach the `.img` as a SATA disk and set it as the boot device.
+`tests/install-smoke.sh` checks GRUB boot, first-boot formatting and data
+persistence across a reboot.
 
 ## First boot & login
 

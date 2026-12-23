@@ -24,6 +24,7 @@ jobs:
             gcc-multilib g++-multilib \
             binutils \
             python3 \
+            e2fsprogs \
             grub-pc-bin grub-common \
             xorriso mtools \
             qemu-system-x86 \
@@ -62,6 +63,9 @@ jobs:
 
       - name: Build release artifacts
         run: make release
+
+      - name: Install disk smoke test (GRUB, no ISO)
+        run: bash tests/install-smoke.sh --skip-build
 
       - name: Upload serial logs
         if: always()

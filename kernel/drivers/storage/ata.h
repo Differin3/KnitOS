@@ -92,4 +92,10 @@ int ata_write_sectors_dev(const struct ata_device_id* dev, uint32_t lba, size_t 
 uint32_t disk_get_size_sectors();
 uint32_t ata_device_size_sectors(const struct ata_device_id* dev);
 
+/* MBR-раздел с MOS-ФС: смещение и размер в секторах от начала диска.
+   Если не задан, диск используется целиком (старый raw-режим). */
+void disk_partition_reset(void);
+void disk_partition_set(uint32_t lba_start, uint32_t sectors);
+uint32_t disk_partition_start(void);
+
 #endif

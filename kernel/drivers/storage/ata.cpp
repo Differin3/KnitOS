@@ -365,7 +365,28 @@ int disk_write_sector(uint32_t lba, const void* buffer) {
     return disk_write_sectors(lba, 1, buffer);
 }
 
+static uint32_t g_part_lba = 0;
+static uint32_t g_part_sectors = 0;
+
+void disk_partition_reset(void) {
+    g_part_lba = 0;
+    g_part_sectors = 0;
+}
+
+void disk_partition_set(uint32_t lba_start, uint32_t sectors) {
+    g_part_lba = lba_start;
+    g_part_sectors = sectors;
+}
+
+uint32_t disk_partition_start(void) {
+    return g_part_lba;
+}
+
 int disk_read_sectors(uint32_t lba, size_t count, void* buffer) {
+    if (g_part_sectors) {
+        if (lba >= g_part_sectors || count > g_part_sectors - lba) return -1;
+        lba += g_part_lba;
+    }
     if (current_controller == DISK_CONTROLLER_NVME) {
         for (size_t i = 0; i < count; i++) {
             if (nvme_read_sector(lba + (uint32_t)i, (uint8_t*)buffer + i * 512) != 0) return -1;
@@ -378,6 +399,10 @@ int disk_read_sectors(uint32_t lba, size_t count, void* buffer) {
 }
 
 int disk_write_sectors(uint32_t lba, size_t count, const void* buffer) {
+    if (g_part_sectors) {
+        if (lba >= g_part_sectors || count > g_part_sectors - lba) return -1;
+        lba += g_part_lba;
+    }
     if (current_controller == DISK_CONTROLLER_NVME) {
         for (size_t i = 0; i < count; i++) {
             if (nvme_write_sector(lba + (uint32_t)i, (uint8_t*)buffer + i * 512) != 0) return -1;
@@ -436,6 +461,7 @@ uint32_t ata_device_size_sectors(const struct ata_device_id* dev) {
 }
 
 uint32_t disk_get_size_sectors() {
+    if (g_part_sectors) return g_part_sectors;
     if (current_controller == DISK_CONTROLLER_NVME) return nvme_get_disk_size();
     if (current_controller == DISK_CONTROLLER_AHCI) return ahci_get_disk_size();
     if (current_controller == DISK_CONTROLLER_ATA && current_ata_device_valid)

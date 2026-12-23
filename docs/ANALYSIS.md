@@ -266,9 +266,9 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   `dist/knitos-0.2.8-{x86.iso,kernel.bin,user.img}` и `SHA256SUMS`.
   CI: `ci-smoke` на 128 и 512 МБ (`MEM_MB=...`), `ssh-smoke` на 256 МБ,
   затем `make release`; артефакты релиза загружаются из CI.
-- Полноценный установщик на диск в P0 не сделан: ОС загружается с ISO/USB,
-  а MOS-ФС занимает отдельный raw-диск. Для загрузки без ISO понадобятся
-  разметка диска/boot-раздел и установка GRUB из ОС — отдельный этап.
+- Установщик на диск на этом этапе ещё не был сделан: ОС загружалась с
+  ISO/USB, а MOS-ФС занимала отдельный raw-диск. Реализован в 0.3.0
+  (см. раздел «Установка на диск» ниже).
 - Проверено: `build_rc=0`; `ci-smoke` 128 МБ — PASS; `ci-smoke` 512 МБ —
   PASS; `ssh-smoke` 256 МБ — PASS; `make release` — PASS.
 
@@ -296,3 +296,28 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
 - `ssh-smoke` проверяет `ftop 2`: два кадра без ввода, заголовок
   `heap  `, `ram total ` и `64.0M` для 64-МиБ тестового диска.
 - Проверено: `ci-smoke` — PASS; `ssh-smoke` — PASS.
+
+## Установка на диск (0.3.0)
+
+- `tools/mk-install-disk.sh`: собирает BIOS-загрузочный образ `dist/knitos-<version>-x86.img`
+  (размер по умолчанию 64 МиБ, `INSTALL_SIZE_MB` переопределяет). Схема:
+  - MBR: первые 446 байт GRUB `boot.img` + таблица разделов;
+  - сектора 1..2047: `core.img` (`grub-mkimage`, модули `biosdisk part_msdos ext2
+    normal configfile multiboot2 boot search search_fs_file`);
+  - раздел 1 (LBA 2048, 32768 секторов = 16 МиБ, ext2, MBR-тип 0x83): загрузочные
+    файлы GRUB, `/boot/kernel.bin`, `/boot/user.img` и модули `/boot/grub/i386-pc`;
+  - раздел 2 (с LBA 34816, MBR-тип 0x7F): raw MOS-ФС, форматируется при первом
+    запуске.
+- Образ собирается без root/loop: `mke2fs -d` создаёт ext2 из каталога,
+  Python-скрипт пишет MBR/ядро/раздел. `make install-disk` и `make release`
+  собирают `.img`.
+- В ядре: `disk_partition_reset()/disk_partition_set()` в `ata.cpp` добавляют
+  смещение раздела к LBA и ограничивают доступ размером раздела;
+  `disk_select()` сбрасывает offset; `fs_detect_partition()` в `fs_init()`
+  ищет MBR-раздел типа `0x7F`. Если его нет — прежний raw-режим (ФС с
+  сектора 0), поэтому существующие тесты и VM300 не затронуты.
+- Проверено вручную и через `tests/install-smoke.sh`: QEMU с одним лишь
+  установленным образом грузит GRUB → ядро 0.3.0 → login; первый запуск
+  форматирует раздел 2; файл `/install-persist.txt` сохраняется после
+  перезагрузки тем же образом. `ci-smoke` (raw-диск) — PASS.
+- CI: добавлен `e2fsprogs`; шаги `make release` → `install-smoke`.

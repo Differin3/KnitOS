@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.2.5-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.3.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -23,6 +23,7 @@
 - [Требования](#требования)
 - [Сборка](#сборка)
 - [Запуск в QEMU](#запуск-в-qemu)
+- [Установка на диск](#установка-на-диск)
 - [Первый запуск и вход](#первый-запуск-и-вход)
 - [Справочник команд](#справочник-команд)
 - [Публикация сайта](#публикация-сайта)
@@ -39,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.2.5 (dev-disk-AHCI-PCI)
+KnitOS 0.3.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -104,12 +105,13 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - `gcc` / `g++` с поддержкой 32-битного multilib (`gcc-multilib`, `g++-multilib`)
 - `binutils` (`ld`)
 - `python3` (упаковывает `user/*.elf` в `iso/boot/user.img`)
-- `grub-pc-bin` / `grub-common` (`grub-mkrescue`) и `xorriso`
+- `e2fsprogs` (`mke2fs -d`, для установщика на диск)
+- `grub-pc-bin` / `grub-common` (`grub-mkrescue`, `grub-mkimage`) и `xorriso`
 - `qemu-system-i386` (для тестирования)
 
 ```bash
 # Debian / Ubuntu
-sudo apt install nasm gcc-multilib g++-multilib binutils python3 grub-pc-bin xorriso qemu-system-x86
+sudo apt install nasm gcc-multilib g++-multilib binutils python3 e2fsprogs grub-pc-bin xorriso qemu-system-x86
 ```
 
 ## Сборка
@@ -131,10 +133,11 @@ build.bat
 User-программы (`user/*.elf`) упаковываются `tools/pack_user.py` в initramfs-модуль `iso/boot/user.img`. GRUB загружает его через `module2`, а ядро при загрузке распаковывает в `/tmp`; сами ELF больше не входят в образ ядра.
 
 ```bash
-make release    # сборка + dist/knitos-<version>-{x86.iso,kernel.bin,user.img} + SHA256SUMS
+make install-disk # собрать dist/knitos-<version>-x86.img
+make release      # + dist/knitos-<version>-{x86.iso,x86.img,kernel.bin,user.img} + SHA256SUMS
 ```
 
-CI прогоняет `ci-smoke` на 128 и 512 МБ (`MEM_MB=...`) и `ssh-smoke` на 256 МБ.
+CI прогоняет `ci-smoke` на 128 и 512 МБ (`MEM_MB=...`), `ssh-smoke` на 256 МБ и `install-smoke`.
 
 ## Запуск в QEMU
 
@@ -171,6 +174,30 @@ qemu-system-i386 -cdrom myos.iso -drive file=myos.img,if=ide,index=0,media=disk 
 Serial-вывод зеркалируется в `logs/qemu-serial.log` (баннер загрузки, команды оболочки, события драйверов, трассировка сети).
 
 > **Хелперы для Windows:** `run-qemu.bat`, `run-qemu-ahci.bat`, `run-qemu-ide.bat`, `view-log.bat`.
+
+## Установка на диск
+
+`make install-disk` (или `make release`) создаёт `dist/knitos-<version>-x86.img` —
+BIOS-загрузочный образ диска:
+
+- MBR с GRUB `boot.img`/`core.img` (сектора 1..2047 — gap для GRUB);
+- раздел 1 (ext2, с LBA 2048): `/boot/kernel.bin`, `/boot/user.img`,
+  `/boot/grub/grub.cfg` и модули GRUB;
+- раздел 2 (MBR-тип `0x7F`): raw MOS-ФС, форматируется при первом запуске.
+
+Ядро в `fs_init()` находит раздел `0x7F` и работает с MOS-ФС через смещение;
+диски без MBR сохраняют старую схему «ФС с сектора 0». Загрузка без ISO:
+
+```bash
+qemu-system-i386 -m 256 -display none -serial stdio -boot c \
+  -drive file=dist/knitos-0.3.0-x86.img,if=none,format=raw,id=disk0 \
+  -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
+  -netdev user,id=net0 -device rtl8139,netdev=net0
+```
+
+На Proxmox подключите `.img` как SATA-диск и укажите его загрузочным.
+`tests/install-smoke.sh` проверяет GRUB-загрузку, форматирование при первом
+старте и сохранность файла после перезагрузки.
 
 ## Первый запуск и вход
 

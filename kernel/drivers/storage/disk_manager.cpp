@@ -148,6 +148,7 @@ int disk_select(int disk_id) {
     if (!disk->initialized) return -1;
 
     disk_set_controller(disk->controller_type);
+    disk_partition_reset();
 
     if (disk->controller_type == DISK_CONTROLLER_ATA &&
         disk->ata_channel != DISK_LOC_NA) {
