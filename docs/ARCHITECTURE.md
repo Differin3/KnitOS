@@ -121,6 +121,28 @@ separate compressor/decompressor objects. Next: a scripting shell
 (POSIX-like variables, quotes, `;`, `&&`, `||`, glob, script files) and Lua 5.4
 for CGI/applications (an interpreter, no JIT).
 
+### Console, UTF-8 and Cyrillic
+
+The local console renders UTF-8. The terminal decodes bytes into Unicode
+codepoints and stores a **font glyph index** in each cell. The font is Terminus
+16 (8×16, 256 glyphs: Latin, Cyrillic, punctuation and some symbols). The
+framebuffer draws all 16 glyph rows; in VGA text mode the same font is loaded
+into plane 2 by `vga_load_font()`. The serial mirror still receives the raw
+UTF-8 bytes; the screen shows the proper letters. The generated font and its
+SIL OFL 1.1 license live in `kernel/drivers/video/font8x16.h` and
+`FONT_LICENSE.txt`; the generator is `tools/gen_console_font.py`.
+
+This stage covers **output** only. Keyboard-layout switching and Cyrillic input
+from the local console are not implemented yet: the keyboard buffer returns
+bytes and `KEY_*` codes, which overlap UTF-8, so a separate event protocol is
+needed. SSH clients send UTF-8 as usual.
+
+The help language is selected by `/etc/locale` (`en` or `ru`; the `lang
+[en|ru]` utility writes it). Kernel `help` and the user-shell help header read
+it per request and switch to Russian; command names, flags and the API are not
+translated. Other kernel/utility messages are still English — the next
+localisation step.
+
 ## 8. Security
 
 - Ring 3 is isolated by page permissions; user CS and W^X separate code and
@@ -146,10 +168,12 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
-Version 0.6.0: the Russian documentation foundation, new utilities (`find`,
-`ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`) and the
-`symlink`/`readlink` syscalls. Next: runtime localisation of help/errors via
-`LANG`, UTF-8/Cyrillic in the console, and the scripting shell.
+Version 0.7.0: Cyrillic in the local console (Terminus 8×16, UTF-8 decoder,
+framebuffer and VGA plane 2), `/etc/locale` + `lang` language selection, and
+Russian `help` in the kernel and user shell. Version 0.6.0 delivered the
+documentation foundation and the utilities
+`find`/`ln`/`readlink`/`cut`/`tr`/`xxd`/`seq`/`basename`/`dirname`. Next:
+Russian error and utility help messages, keyboard layout, scripting shell.
 
 ## 10. Where to look next
 

@@ -31,7 +31,9 @@ on the left; the explanation is in English.
 | **miniz** | Vendored raw DEFLATE/INFLATE and CRC-32 core for `gzip`, `zip`, `unzip`; the build links only the needed half to stay under 32 KiB. |
 | **gzip / ustar / ZIP / DEFLATE** | Formats understood by our archivers. The gzip wrapper and ZIP container are userland code; DEFLATE comes from miniz. |
 | **PATH / builtin** | Shell command lookup in `/tmp`, `/bin`, `/usr/bin`; order: `builtin → userland ELF → kernel command`. |
-| **LANG / locale** | Selection of the language for user messages and help. Commands, flags and the ABI are not translated; see [LANGUAGE_POLICY.md](LANGUAGE_POLICY.md). |
+| **LANG / locale** | Selection of the language for user messages and help. Currently `/etc/locale` (`en`/`ru`, written by `lang [en|ru]`) is read; per-session `LANG` is planned. Commands, flags and the ABI are not translated; see [LANGUAGE_POLICY.md](LANGUAGE_POLICY.md). |
+| **Terminus / bitmap font** | 8×16 bitmap font (256 glyphs) used by the console for Latin, Cyrillic and punctuation. Terminal cells store a glyph index; VGA loads the font into plane 2, the framebuffer draws its rows. OFL 1.1 license in `kernel/drivers/video/FONT_LICENSE.txt`. |
+| **UTF-8** | String/output encoding. The terminal decodes bytes into Unicode codepoints before rendering; SSH clients send UTF-8. Local keyboard input is still byte/ASCII-only. |
 | **CI / test matrix** | Automated checks: QEMU `ci-smoke` (128/512 MiB), `ssh-smoke`, `install-smoke`, `make release`. |
 | **install image** | Bootable disk `dist/knitos-<version>-x86.img`: MBR + GRUB + ext2 boot + MOS partition. |
 | **Lua** | Planned embeddable language for CGI and application logic; an interpreter, no JIT because of W^X. |

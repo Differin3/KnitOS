@@ -446,23 +446,50 @@ static void sh_grep(char** argv) {
     }
 }
 
+/* Runtime language choice: /etc/locale contains "en" or "ru". It is read on
+   each help request so `lang ru` applies to already running shells too. */
+static int sh_locale_ru(void) {
+    char b[8];
+    int fd = (int)sys_open("/etc/locale", O_RDONLY, 0);
+    if (fd < 0) return 0;
+    long n = sys_read(fd, b, sizeof(b) - 1);
+    sys_close(fd);
+    return n >= 2 && b[0] == 'r' && b[1] == 'u';
+}
+
 static void sh_print_help(void) {
-    printf("KnitOS user shell\n");
-    printf("  builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir\n");
-    printf("            grep [-i] [-n] [-v] <pattern> <file>...\n");
-    printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
-    printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server\n");
-    printf("  coreutils: mkdir cp mv stat chmod chown head tail wc sort uniq tee base64 sha256sum\n");
-    printf("  tools:    find ln readlink cut tr xxd seq basename dirname tar gzip gunzip zcat zip unzip\n");
-    printf("  shell:    pipeline |, redirection < > >>; binaries searched in /tmp /bin /usr/bin\n");
-    printf("  nano <file>   editor (^O/^S save, ^X exit, arrows, Home/End)\n");
-    printf("  ftop [N]      resource monitor\n");
-    printf("  other commands (find ps df ping ...) run through the kernel console\n");
-    printf("  shell with your uid. Full list:\n\n");
+    int ru = sh_locale_ru();
+    if (ru) {
+        printf("Оболочка пользователя KnitOS\n");
+        printf("  builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir\n");
+        printf("            grep [-i] [-n] [-v] <pattern> <file>...\n");
+        printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
+        printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server lang\n");
+        printf("  coreutils: mkdir cp mv stat chmod chown head tail wc sort uniq tee base64 sha256sum\n");
+        printf("  tools:    find ln readlink cut tr xxd seq basename dirname tar gzip gunzip zcat zip unzip\n");
+        printf("  shell:    конвейер |, перенаправление < > >>; поиск ELF в /tmp /bin /usr/bin\n");
+        printf("  nano <file>   редактор (^O/^S сохранить, ^X выход, стрелки, Home/End)\n");
+        printf("  ftop [N]      монитор ресурсов\n");
+        printf("  остальные команды (find ps df ping ...) выполняет консоль ядра\n");
+        printf("  оболочка работает с вашим uid. Полный список:\n\n");
+    } else {
+        printf("KnitOS user shell\n");
+        printf("  builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir\n");
+        printf("            grep [-i] [-n] [-v] <pattern> <file>...\n");
+        printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
+        printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server lang\n");
+        printf("  coreutils: mkdir cp mv stat chmod chown head tail wc sort uniq tee base64 sha256sum\n");
+        printf("  tools:    find ln readlink cut tr xxd seq basename dirname tar gzip gunzip zcat zip unzip\n");
+        printf("  shell:    pipeline |, redirection < > >>; binaries searched in /tmp /bin /usr/bin\n");
+        printf("  nano <file>   editor (^O/^S save, ^X exit, arrows, Home/End)\n");
+        printf("  ftop [N]      resource monitor\n");
+        printf("  other commands (find ps df ping ...) run through the kernel console\n");
+        printf("  shell with your uid. Full list:\n\n");
+    }
     static char hbuf[4096];
     long n = sys_kcmd("help", hbuf, sizeof(hbuf));
     if (n > 0) sys_write(1, hbuf, (unsigned long)n);
-    else printf("  (kernel help unavailable)\n");
+    else printf(ru ? "  (справка ядра недоступна)\n" : "  (kernel help unavailable)\n");
 }
 
 static void run_builtin(char** argv, int* handled) {

@@ -1,5 +1,6 @@
 #include "terminal.h"
 #include "fb.h"
+#include "console_font.h"
 #include "driver_manager.h"
 #include "serial_log.h"
 #include <stddef.h>
@@ -46,6 +47,39 @@ static struct {
 
 static inline void outb(uint16_t port, uint8_t val) {
     asm volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline uint8_t inb(uint16_t port) {
+    uint8_t ret;
+    asm volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+
+/* Загрузить 256-глифовый 8x16 шрифт в VGA plane 2 (текстовый режим).
+   VGA text cells хранят индекс глифа, поэтому после загрузки доступны
+   латиница, кириллица и пунктуация Terminus. */
+static void vga_load_font(const uint8_t* font) {
+    uint8_t seq2, seq4, gc4, gc5, gc6;
+    outb(0x3C4, 0x02); seq2 = inb(0x3C5);
+    outb(0x3C4, 0x04); seq4 = inb(0x3C5);
+    outb(0x3CE, 0x04); gc4 = inb(0x3CF);
+    outb(0x3CE, 0x05); gc5 = inb(0x3CF);
+    outb(0x3CE, 0x06); gc6 = inb(0x3CF);
+
+    outb(0x3C4, 0x02); outb(0x3C5, 0x04); /* map mask: plane 2 */
+    outb(0x3C4, 0x04); outb(0x3C5, 0x07); /* sequential, extended memory */
+    outb(0x3CE, 0x04); outb(0x3CF, 0x02); /* read map: plane 2 */
+    outb(0x3CE, 0x05); outb(0x3CF, 0x00); /* write mode 0 */
+    outb(0x3CE, 0x06); outb(0x3CF, 0x04); /* map A000:0000, text plane */
+
+    volatile uint8_t* dst = (volatile uint8_t*)0xA0000;
+    for (int i = 0; i < 256 * 16; i++) dst[i] = font[i];
+
+    outb(0x3C4, 0x02); outb(0x3C5, seq2);
+    outb(0x3C4, 0x04); outb(0x3C5, seq4);
+    outb(0x3CE, 0x04); outb(0x3CF, gc4);
+    outb(0x3CE, 0x05); outb(0x3CF, gc5);
+    outb(0x3CE, 0x06); outb(0x3CF, gc6);
 }
 
 static void copy_cstr(char* dst, size_t cap, const char* src) {
@@ -448,6 +482,7 @@ void terminal_initialize() {
     status_enabled = true;
     recompute_layout();
     vga_cursor_underline();
+    vga_load_font(console_font_data());
     status_left[0] = 0;
     status_mid[0] = 0;
     status_right[0] = 0;
@@ -710,19 +745,9 @@ static int terminal_ansi_feed(char c) {
     return 1;
 }
 
-void terminal_putchar(char c) {
-    /* Режим захвата: вывод уходит в буфер, а не на экран/в serial.
-       Используется SYS_KCMD, чтобы выполнить команду ядра и вернуть её
-       вывод в user-space shell по SSH. */
-    if (g_cap_active) {
-        if (g_cap_buf && g_cap_len + 1 < g_cap_cap) g_cap_buf[g_cap_len++] = c;
-        return;
-    }
-    /* Escape-последовательности обрабатываем сами и не зеркалим в serial. */
-    if (terminal_ansi_feed(c)) return;
-    /* Mirror first so serial progress is not blocked by FB scroll. */
-    log_mirror_char(c);
-
+/* Вывести одну ячейку: c — индекс глифа в console_font (для ASCII он
+   совпадает с кодом символа). */
+static void terminal_put_glyph(char c) {
     if (scrollback_mode) terminal_exit_scrollback();
     size_t min_r = editor_mode ? 0 : content_origin;
     size_t max_r = editor_mode ? term_rows : (content_origin + content_rows);
@@ -770,6 +795,70 @@ void terminal_putchar(char c) {
         }
     }
     terminal_update_cursor();
+}
+
+/* UTF-8 decoder для вывода консоли. Внутренние строки — UTF-8; в ячейках
+   хранится индекс глифа Terminus (латиница, кириллица, пунктуация). */
+static unsigned char u8_need = 0;
+static unsigned char u8_min = 0;
+static uint32_t u8_cp = 0;
+
+static void terminal_emit_codepoint(uint32_t cp) {
+    terminal_put_glyph((char)console_font_glyph(cp));
+}
+
+static void terminal_utf8_feed(unsigned char b) {
+    if (u8_need) {
+        if ((b & 0xC0) != 0x80) {
+            u8_need = 0;
+            u8_cp = 0;
+            terminal_utf8_feed(b);
+            return;
+        }
+        u8_cp = (u8_cp << 6) | (uint32_t)(b & 0x3F);
+        if (--u8_need == 0) {
+            uint32_t cp = u8_cp;
+            u8_cp = 0;
+            if (cp < u8_min || cp > 0x10FFFF ||
+                (cp >= 0xD800 && cp <= 0xDFFF))
+                terminal_emit_codepoint((uint32_t)'?');
+            else
+                terminal_emit_codepoint(cp);
+        }
+        return;
+    }
+    if (b < 0x80) {
+        terminal_emit_codepoint((uint32_t)b);
+    } else if (b >= 0xC2 && b <= 0xDF) {
+        u8_cp = (uint32_t)(b & 0x1F);
+        u8_min = 0x80;
+        u8_need = 1;
+    } else if (b >= 0xE0 && b <= 0xEF) {
+        u8_cp = (uint32_t)(b & 0x0F);
+        u8_min = 0x800;
+        u8_need = 2;
+    } else if (b >= 0xF0 && b <= 0xF4) {
+        u8_cp = (uint32_t)(b & 0x07);
+        u8_min = 0x10000;
+        u8_need = 3;
+    } else {
+        terminal_emit_codepoint((uint32_t)'?');
+    }
+}
+
+void terminal_putchar(char c) {
+    /* Режим захвата: вывод уходит в буфер, а не на экран/в serial.
+       Используется SYS_KCMD, чтобы выполнить команду ядра и вернуть её
+       вывод в user-space shell по SSH. */
+    if (g_cap_active) {
+        if (g_cap_buf && g_cap_len + 1 < g_cap_cap) g_cap_buf[g_cap_len++] = c;
+        return;
+    }
+    /* Escape-последовательности обрабатываем сами и не зеркалим в serial. */
+    if (terminal_ansi_feed(c)) return;
+    /* Mirror first so serial progress is not blocked by FB scroll. */
+    log_mirror_char(c);
+    terminal_utf8_feed((unsigned char)c);
 }
 
 void terminal_write(const char* data, size_t size) {

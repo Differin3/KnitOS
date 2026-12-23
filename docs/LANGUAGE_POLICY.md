@@ -54,14 +54,17 @@ in CI.
 
 ## Help and messages inside the system
 
-- The canonical interface stays English; Russian is enabled by locale
-  (`LANG=ru_RU.UTF-8` / `LANG=en_US.UTF-8`).
-- A message catalog for help/usage/errors is planned; it must not translate
-  command names. Most runtime strings are still English-only; this is the next
-  step after the documentation foundation.
-- Reading Russian text inside the system needs UTF-8, a Cyrillic font and a
-  Russian keyboard layout; that is a separate stage (see
-  `docs/ARCHITECTURE.md`).
+- The canonical interface stays English; the help language is selected by
+  `/etc/locale` (`en` / `ru`), written by the `lang [en|ru]` utility (root
+  required). Honouring a per-session `LANG` is planned.
+- Kernel `help` and the user-shell help header now switch to Russian at
+  runtime, without rebooting and without translating command names. Russian
+  error messages, utility usage strings and the remaining kernel messages are
+  the next step and need a message catalog.
+- Cyrillic is already rendered in the local console through the terminal UTF-8
+  decoder and the Terminus 8×16 font (framebuffer and VGA plane 2). Local
+  Russian keyboard input is not implemented yet; SSH clients send UTF-8 as
+  usual (see `docs/ARCHITECTURE.md`).
 
 ## Code comments
 

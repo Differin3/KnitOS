@@ -583,6 +583,24 @@ def main():
     check("root help works", rc == 0 and b"builtins:" in out and
           b"=== Commands (help / ?) ===" in out,
           "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("root", "lang ru", extra=KEY_OPTS)
+    check("lang ru writes /etc/locale",
+          rc == 0 and b"locale: ru" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("root", "help", extra=KEY_OPTS)
+    check("help switches to Russian",
+          rc == 0 and "=== Команды (help / ?) ===".encode("utf-8") in out and
+          "Оболочка пользователя KnitOS".encode("utf-8") in out and
+          "Файлы:".encode("utf-8") in out,
+          "rc=%d out=%r" % (rc, out[-400:]))
+    rc, out, err = run_ssh("root", "lang en", extra=KEY_OPTS)
+    check("lang en restores English",
+          rc == 0 and b"locale: en" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "help", extra=KEY_OPTS)
+    check("help is English after lang en",
+          rc == 0 and b"=== Commands (help / ?) ===" in out and b"Files:" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
     rc, out, err = run_ssh("demo", "touch /home/demo/.ls_hidden", extra=KEY_OPTS)
     rc, out, err = run_ssh("demo", "ls", extra=KEY_OPTS)
     check("ls hides dotfiles", rc == 0 and b".ls_hidden" not in out,

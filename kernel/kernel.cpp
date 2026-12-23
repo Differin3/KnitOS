@@ -1388,6 +1388,59 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
         // Команда help (и ?)
         if ((cmd_name_len==4 && cmd_name[0]=='h'&&cmd_name[1]=='e'&&cmd_name[2]=='l'&&cmd_name[3]=='p') ||
             (cmd_name_len==1 && cmd_name[0]=='?')) {
+            char loc[8];
+            int lr = vfs_read("/etc/locale", loc, sizeof(loc) - 1);
+            int ru = lr >= 2 && loc[0] == 'r' && loc[1] == 'u';
+            if (ru) {
+                terminal_writestring("\n=== Команды (help / ?) ===");
+                terminal_writestring("\nФайлы:");
+                terminal_writestring("\n  ls [path] [-l] [-a]     список каталога");
+                terminal_writestring("\n  find [path] [-name P] [-type f|d]  поиск файлов");
+                terminal_writestring("\n  cd <path>   pwd   cat <file>   rm [-r] <path>");
+                terminal_writestring("\n  write <file> <text>   nano <file>  mkdir [-p] <path>");
+                terminal_writestring("\n  mv <a> <b>   cp <a> <b>   ln [-s] <a> <b>   stat <path>");
+                terminal_writestring("\n  chmod <mode> <path>   chown <uid> <path>   touch <path>");
+                terminal_writestring("\n  df   du <path>   sync   mount   fsck");
+                terminal_writestring("\nСистема:");
+                terminal_writestring("\n  login [user]  logout  whoami  id  users");
+                terminal_writestring("\n  useradd <name> [uid]  userdel <name>  usermod <name> [newname uid gid]");
+                terminal_writestring("\n  groupadd <name> [gid]  groups [user]  passwd [user]  su [user]");
+                terminal_writestring("\n  chmod <mode> <path>  chown <uid> <path>  chgrp <gid> <path>");
+                terminal_writestring("\n  sessions  session <n>  newsession <name>  (независимые терминалы)");
+                terminal_writestring("\n  clear   echo   version   date   setdate YYYY-MM-DD   settime HH:MM:SS");
+                terminal_writestring("\n  runelf hello   disk   reboot   shutdown  poweroff");
+                terminal_writestring("\n  ftop                   монитор ресурсов (q — выход)");
+                terminal_writestring("\n  ptyrun argtest|ptytest   (интерактивная программа через PTY)");
+                terminal_writestring("\n  acpi                  сведения об ACPI (S5, reset)");
+                terminal_writestring("\n  ps                     задачи (systemd=0, idle, ...)");
+                terminal_writestring("\n  kill [-9] <pid>         завершить kthread (не systemd/idle)");
+                terminal_writestring("\n  resolution <H>   log [off|err|info|debug]");
+                terminal_writestring("\nСеть:");
+                terminal_writestring("\n  network   ifconfig   dhcp   ping <host>   traceroute <host>   tcpdump [filters]");
+                terminal_writestring("\n  hostname [name]        показать/задать имя DHCP");
+                terminal_writestring("\n  network save|reload|static <ip> [gw] [dns] [mask]");
+                terminal_writestring("\n  udp/tcp/udplisten/tcp listen   dns   arp   route   netstat");
+                terminal_writestring("\n  ports                 таблица TCP/UDP (порт, состояние, pid, процесс)");
+                terminal_writestring("\n  port close tcp|udp <n>  закрыть слушающий порт");
+                terminal_writestring("\n  socktest tcp|udp <port>  эхо-тест сокетов");
+                terminal_writestring("\n  httpserver [port] [max]  HTTP/1.1 сервер (/www, Keep-Alive)");
+                terminal_writestring("\n  rshd [port] [max]      удалённая оболочка по TCP (login)");
+                terminal_writestring("\n  ftpd [port]            FTP-сервер (PASV, вход через /etc/passwd)");
+                terminal_writestring("\n  autotest fs             тест ФС: создать/записать/прочитать/удалить");
+                terminal_writestring("\n  autotest vga            smoke-тест консоли VGA/FB");
+                terminal_writestring("\n  autotest user           изоляция ring3, uid и демо");
+                terminal_writestring("\n  autotest network [port] [max]  CI-тест сети + ФС + HTTP");
+                terminal_writestring("\nКлавиатура:");
+                terminal_writestring("\n  Tab          автодополнение (2x=список, 3x=цикл)");
+                terminal_writestring("\n  Shift+key    спецсимволы: ? ! @ * ( ) - _ + и т.п.");
+                terminal_writestring("\n  Up/Down      история команд   PgUp/PgDn прокрутка");
+                terminal_writestring("\nNano:");
+                terminal_writestring("\nNano (^G справка): ^O сохранить ^X выход ^W поиск ^K вырезать ^U вставить ^_ переход");
+                terminal_writestring("\nПримеры:");
+                terminal_writestring("\n  find / -name \"*.conf\"   ls /etc   cat /etc/resolv.conf");
+                terminal_writestring("\n  nano test.txt   network save");
+                flush_line(); return;
+            }
             terminal_writestring("\n=== Commands (help / ?) ===");
             terminal_writestring("\nFiles:");
             terminal_writestring("\n  ls [path] [-l] [-a]     list directory");

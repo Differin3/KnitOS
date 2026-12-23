@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.6.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.7.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -40,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.6.0 (dev-disk-AHCI-PCI)
+KnitOS 0.7.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -86,6 +86,8 @@ KnitOS 0.6.0 (dev-disk-AHCI-PCI)
 - Архивы и сжатие: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE взят из небольшого vendored-ядра **miniz** (лимит файла RAMFS 32 КиБ сохранён: в каждый ELF линкуется только нужная половина — компрессор или декомпрессор)
 - Поиск, ссылки и текст: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; для них добавлены системные вызовы `symlink`/`readlink`
 - Русский — полноценный язык документации: политика, глоссарий и архитектурное руководство ведутся на русском и английском на равных — см. [docs/LANGUAGE_POLICY.ru.md](docs/LANGUAGE_POLICY.ru.md) и [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
+- Кириллица в локальной консоли: шрифт Terminus 8x16 (латиница, кириллица, пунктуация), UTF-8-декодер в терминале, отрисовка на framebuffer и загрузка шрифта в VGA plane 2. `cat` UTF-8-файла показывает русский текст; переключение раскладки клавиатуры — следующий шаг
+- Runtime-язык: `/etc/locale` (`en`/`ru`) и утилита `lang [en|ru]`; `help` ядра и оболочки переключается на русский, а имена команд, флаги и API остаются английскими
 
 </td></tr>
 </table>
@@ -193,7 +195,7 @@ BIOS-загрузочный образ диска:
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.6.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.7.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -251,6 +253,7 @@ User shell поддерживает конвейеры (`|`), перенапра
 | `tee [-a] file...` | Копировать stdin в stdout и в файлы |
 | `base64 [-d] [file]` | Base64 encode/decode |
 | `sha256sum [file...]` | SHA-256 в hex (потоково) |
+| `lang [en\|ru]` | Показать или выбрать язык справки (`/etc/locale`; запись — от root) |
 
 `cp` не рекурсивный; `tail`, `sort`, `uniq` и `base64` читают вход до
 200 КиБ. Userland-бинарники — отдельные freestanding ELF, упакованные в
@@ -414,8 +417,8 @@ tests/ci-smoke.sh --skip-build # использовать уже собранн�
 userland coreutils и перенаправления/конвейеры shell, архивы
 (`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip`, включая проверку host-клиентом),
 поиск/ссылки/текст (`find`, `ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`,
-`basename`, `dirname`), интерактивную сессию после 70 с простоя, целостность
-вывода ~20 КБ,
+`basename`, `dirname`), переключение языка (`lang ru`/`lang en`, русский
+`help`), интерактивную сессию после 70 с простоя, целостность вывода ~20 КБ,
 сохранение ключа хоста после перезагрузки и опции `sshd.conf` (порт, баннер,
 отключение пароля/root, `MaxSessions`) (нужен OpenSSH client: `ssh`, `sftp`,
 `scp`, `ssh-keygen`):

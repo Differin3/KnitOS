@@ -1,6 +1,7 @@
 #include "vga_autotest.h"
 #include "drivers/video/terminal.h"
 #include "drivers/video/fb.h"
+#include "drivers/video/console_font.h"
 #include "serial_log.h"
 
 int vga_autotest_run(void) {
@@ -43,6 +44,21 @@ int vga_autotest_run(void) {
     if (z < 0 || (z & 0xFF) != ' ') {
         log_msg(LOG_ERR, "autotest", "vga_failed_clear");
         return -4;
+    }
+
+    /* UTF-8 → Terminus glyph cell: "П" is D0 9F, U+041F.
+       Under SYS_KCMD output is captured before it reaches the screen, so the
+       cell cannot be inspected; the serial CI run exercises this path. */
+    if (!terminal_is_capturing()) {
+        terminal_set_cursor(origin, 0);
+        terminal_putchar((char)0xD0);
+        terminal_putchar((char)0x9F);
+        int cyr = terminal_read_cell(origin, 0);
+        if (cyr < 0 || (cyr & 0xFF) != (int)console_font_glyph(0x041F)) {
+            log_msg(LOG_ERR, "autotest", "vga_failed_cyrillic");
+            return -6;
+        }
+        terminal_clear_viewport();
     }
 
     log_msg(LOG_INFO, "autotest", "vga_ok");

@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.6.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.7.0-informational.svg)](#)
 
 **English · [Русский](README.ru.md)**
 
@@ -40,7 +40,7 @@ KnitOS is a monolithic **32-bit x86** kernel that boots via **GRUB Multiboot2** 
 It targets both **VGA text mode** and **framebuffer** consoles, runs in QEMU, and can be exercised over a **serial console** (`COM1`) — which makes it easy to script and test.
 
 ```
-KnitOS 0.6.0 (dev-disk-AHCI-PCI)
+KnitOS 0.7.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Features
@@ -86,6 +86,8 @@ KnitOS 0.6.0 (dev-disk-AHCI-PCI)
 - Archives & compression: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE comes from a small vendored **miniz** core (the 32 KiB RAMFS file limit is kept by linking only the needed compressor or decompressor half per ELF)
 - Search, links and text tools: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; the `symlink`/`readlink` syscalls were added for them
 - Russian is a first-class documentation language: policy, terminology and the architecture guide are maintained in Russian and English on equal terms — see [docs/LANGUAGE_POLICY.md](docs/LANGUAGE_POLICY.md) and [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
+- Cyrillic in the local console: Terminus 8x16 font (Latin, Cyrillic, punctuation), a UTF-8 decoder in the terminal, framebuffer rendering and VGA plane-2 font loading; `cat` of a UTF-8 file renders Russian. Keyboard-layout switching is the next step
+- Runtime language: `/etc/locale` (`en`/`ru`) and `lang [en|ru]`; kernel and user-shell `help` switch to Russian while command names, flags and the API stay English
 
 </td></tr>
 </table>
@@ -194,7 +196,7 @@ image directly (no ISO):
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.6.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.7.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -252,6 +254,7 @@ the userland utilities below and work in pipelines.
 | `tee [-a] file...` | Copy stdin to stdout and to files |
 | `base64 [-d] [file]` | Base64 encode/decode |
 | `sha256sum [file...]` | SHA-256 in hex (streaming) |
+| `lang [en\|ru]` | Show or set the system help language (`/etc/locale`; root writes it) |
 
 `cp` is non-recursive; `tail`, `sort`, `uniq` and `base64` read at most
 200 KiB. Userland binaries are separate freestanding ELFs packed into
@@ -414,7 +417,8 @@ WOFF2 assets with correct Content-Type), user-shell tools (`ls -l`,
 userland coreutils and shell redirection/pipelines, archive utilities
 (`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip` incl. host-side validation),
 search/link/text tools (`find`, `ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`,
-`basename`, `dirname`), an
+`basename`, `dirname`), runtime language switching (`lang ru`/`lang en`,
+Russian help), an
 interactive session idling for 70 s, loss-free 20 KB output, host-key
 persistence across a reboot, and `sshd.conf` options (port, banner,
 password/root toggles, `MaxSessions`)

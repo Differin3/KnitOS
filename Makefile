@@ -27,7 +27,8 @@ USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
 	user/head.elf user/tail.elf user/wc.elf user/sort.elf user/uniq.elf user/tee.elf \
 	user/base64.elf user/sha256sum.elf user/tar.elf user/gzip.elf user/gunzip.elf \
 	user/zcat.elf user/zip.elf user/unzip.elf user/find.elf user/ln.elf user/readlink.elf \
-	user/cut.elf user/tr.elf user/xxd.elf user/seq.elf user/basename.elf user/dirname.elf
+	user/cut.elf user/tr.elf user/xxd.elf user/seq.elf user/basename.elf user/dirname.elf \
+	user/lang.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
@@ -84,7 +85,7 @@ KERNEL_OBJ = boot/boot.o boot/interrupts.o boot/trampoline_blob.o kernel/sched/s
 	kernel/elf.o kernel/kernel.o kernel/idt.o kernel/serial_log.o kernel/heap.o kernel/string.o \
 	kernel/mm/paging.o kernel/vga_autotest.o kernel/keyboard_autotest.o kernel/user_autotest.o \
 	kernel/smp.o \
-	kernel/drivers/video/fb.o \
+	kernel/drivers/video/fb.o kernel/drivers/video/console_font.o \
 	kernel/drivers/pic/pic.o kernel/drivers/timer/pit.o \
 	kernel/drivers/power/acpi.o kernel/drivers/power/rtc.o \
 	kernel/drivers/input/keyboard.o kernel/drivers/video/terminal.o \
@@ -348,13 +349,16 @@ kernel/drivers/power/rtc.o: $(RTC_SRC) kernel/drivers/power/rtc.h kernel/serial_
 kernel/drivers/input/keyboard.o: $(KEYBOARD_SRC) kernel/drivers/input/keyboard.h kernel/kernel.h kernel/drivers/pic/pic.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/input/keyboard.o $(KEYBOARD_SRC)
 
-kernel/drivers/video/terminal.o: $(TERMINAL_SRC) kernel/drivers/video/terminal.h kernel/drivers/video/fb.h kernel/kernel.h
+kernel/drivers/video/terminal.o: $(TERMINAL_SRC) kernel/drivers/video/terminal.h kernel/drivers/video/fb.h kernel/drivers/video/console_font.h kernel/kernel.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/video/terminal.o $(TERMINAL_SRC)
 
-kernel/drivers/video/fb.o: kernel/drivers/video/fb.cpp kernel/drivers/video/fb.h kernel/mm/paging.h
+kernel/drivers/video/fb.o: kernel/drivers/video/fb.cpp kernel/drivers/video/fb.h kernel/drivers/video/console_font.h kernel/mm/paging.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/video/fb.o kernel/drivers/video/fb.cpp
 
-kernel/vga_autotest.o: kernel/vga_autotest.cpp kernel/vga_autotest.h kernel/drivers/video/terminal.h
+kernel/drivers/video/console_font.o: kernel/drivers/video/console_font.cpp kernel/drivers/video/console_font.h kernel/drivers/video/font8x16.h
+	$(CC) $(CFLAGS) -c -o kernel/drivers/video/console_font.o kernel/drivers/video/console_font.cpp
+
+kernel/vga_autotest.o: kernel/vga_autotest.cpp kernel/vga_autotest.h kernel/drivers/video/terminal.h kernel/drivers/video/console_font.h
 	$(CC) $(CFLAGS) -c -o kernel/vga_autotest.o kernel/vga_autotest.cpp
 
 kernel/keyboard_autotest.o: kernel/keyboard_autotest.cpp kernel/keyboard_autotest.h kernel/drivers/input/keyboard.h

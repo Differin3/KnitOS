@@ -31,7 +31,9 @@
 | **miniz** | Vendored-ядро raw DEFLATE/INFLATE и CRC-32 для `gzip`, `zip`, `unzip`; в текущей сборке разделено на deflate/inflate-объекты ради лимита 32 КиБ. |
 | **gzip / ustar / ZIP / DEFLATE** | Форматы, которые понимают наши архиваторы. gzip-обёртка и ZIP-контейнер реализованы в userland, DEFLATE — в miniz. |
 | **PATH / builtin** | Поиск команды в shell: `/tmp`, `/bin`, `/usr/bin`; порядок `builtin → userland ELF → kernel command`. |
-| **LANG / locale** | Выбор языка пользовательских сообщений и справки. Команды, флаги и ABI при этом не переводятся; см. [LANGUAGE_POLICY.ru.md](LANGUAGE_POLICY.ru.md). |
+| **LANG / locale** | Выбор языка пользовательских сообщений и справки. Сейчас читается `/etc/locale` (`en`/`ru`, пишет `lang [en|ru]`); `LANG` в сессии — в планах. Команды, флаги и ABI не переводятся; см. [LANGUAGE_POLICY.ru.md](LANGUAGE_POLICY.ru.md). |
+| **Terminus / bitmap font** | Растровый шрифт 8×16 (256 глифов), которым консоль рисует латиницу, кириллицу и пунктуацию. В ячейке терминала хранится индекс глифа; VGA загружает шрифт в plane 2, framebuffer рисует его построчно. Лицензия OFL 1.1 в `kernel/drivers/video/FONT_LICENSE.txt`. |
+| **UTF-8** | Кодировка строк и вывода. Терминал декодирует байты в Unicode-кодпоинты перед отрисовкой; SSH-клиенты передают UTF-8. Ввод с локальной клавиатуры пока байтовый/ASCII. |
 | **CI / test matrix** | Автотесты: QEMU `ci-smoke` (128/512 МиБ), `ssh-smoke`, `install-smoke`, `make release`. |
 | **install image** | Загрузочный диск `dist/knitos-<version>-x86.img`: MBR + GRUB + ext2 boot + MOS-раздел. |
 | **Lua** | Планируемый встраиваемый язык для CGI и прикладной логики; интерпретатор, без JIT из-за W^X. |

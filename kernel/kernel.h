@@ -10,7 +10,7 @@
 #define VGA_MEMORY 0xB8000
 
 #define KERNEL_NAME    "KnitOS"
-#define KERNEL_VERSION "0.6.0"
+#define KERNEL_VERSION "0.7.0"
 #define KERNEL_BUILD   "dev-disk-AHCI-PCI"
 
 // Цвета VGA
