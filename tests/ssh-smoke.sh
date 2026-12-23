@@ -11,7 +11,8 @@
 #     upload/download of a 64 KiB file (OpenSSH SFTP mode),
 #   * demo can publish /www/smoke.html and replace /www/index.html, and the
 #     boot httpd (:8080) serves them (plus 404 for a missing file),
-#   * user-shell tools: ls -l, grep, rmdir, date, and nano editing a file
+#   * user-shell tools: ls -l (perms/owner/size), ls -a (dotfiles), ls with
+#     multiple paths, grep, rmdir, date, and nano editing a file
 #     over an interactive PTY (X, Ctrl+O, Ctrl+X, then sftp get),
 #   * the auth attempt limit,
 #   * parallel sessions (two interactive + one exec at once),
@@ -501,8 +502,25 @@ def main():
     # ---- user shell tools: ls -l, grep, rmdir, date, nano ----
     print("== user shell tools (ls -l, grep, rmdir, date, nano)")
     rc, out, err = run_ssh("demo", "ls -l /home/demo", extra=KEY_OPTS)
-    check("ls -l shows mode/size", rc == 0 and b"mode=" in out and b"tools_test.txt" in out,
+    check("ls -l shows perms/owner/size", rc == 0 and b"-rw" in out and
+          b"1000:1000" in out and b"tools_test.txt" in out,
           "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("root", "ls -l /home/demo", extra=KEY_OPTS)
+    check("root ls -l works", rc == 0 and b"-rw" in out and
+          b"1000:1000" in out and b"tools_test.txt" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("demo", "touch /home/demo/.ls_hidden", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "ls", extra=KEY_OPTS)
+    check("ls hides dotfiles", rc == 0 and b".ls_hidden" not in out,
+          "rc=%d out=%r" % (rc, out[-200:]))
+    rc, out, err = run_ssh("demo", "ls -a", extra=KEY_OPTS)
+    check("ls -a shows dotfiles", rc == 0 and b".ls_hidden" in out,
+          "rc=%d out=%r" % (rc, out[-200:]))
+    rc, out, err = run_ssh("demo", "ls /home/demo /www", extra=KEY_OPTS)
+    check("ls multiple paths", rc == 0 and b"/home/demo:" in out and b"/www:" in out and
+          b"tools_test.txt" in out and b"index.html" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    run_ssh("demo", "rm /home/demo/.ls_hidden", extra=KEY_OPTS)
     rc, out, err = run_ssh("demo", "grep beta /home/demo/tools_test.txt", extra=KEY_OPTS)
     check("grep finds line", rc == 0 and out.strip().endswith(b"beta") and b"alpha" not in out,
           "rc=%d out=%r" % (rc, out[-200:]))

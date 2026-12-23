@@ -209,50 +209,129 @@ static void sshkey_cmd(int argc, char** argv) {
 }
 
 /* ---------------- ls / rmdir / grep ---------------- */
-static void sh_ls_long(const char* name, const struct stat* st) {
-    printf("%s  mode=%u size=%u <%s>\n", name, st->mode, st->size,
-           (st->flags & FS_FLAG_DIRECTORY) ? "dir" : "file");
-}
+#define SH_LS_MAX 128
+struct sh_ls_entry {
+    char name[128];
+    int is_dir;
+};
 
-static void sh_ls(char** argv) {
-    int longfmt = 0;
-    const char* target = 0;
-    for (int i = 1; argv[i]; i++) {
-        if (argv[i][0] == '-' && argv[i][1]) {
-            for (const char* p = argv[i] + 1; *p; p++) if (*p == 'l') longfmt = 1;
-        } else if (!target) {
-            target = argv[i];
+static int sh_ls_cmp(const struct sh_ls_entry* a, const struct sh_ls_entry* b) {
+    if (a->is_dir != b->is_dir) return a->is_dir ? -1 : 1;
+    return strcmp(a->name, b->name);
+}
+static void sh_ls_sort(struct sh_ls_entry* e, int n) {
+    for (int i = 0; i < n - 1; i++) {
+        for (int j = i + 1; j < n; j++) {
+            if (sh_ls_cmp(&e[i], &e[j]) > 0) {
+                struct sh_ls_entry tmp = e[i];
+                e[i] = e[j];
+                e[j] = tmp;
+            }
         }
     }
-    char cwdbuf[160];
-    if (!target) {
-        if (sys_getcwd(cwdbuf, sizeof(cwdbuf)) < 0) strcpy(cwdbuf, "/");
-        target = cwdbuf;
-    }
-    int fd = (int)sys_open(target, O_RDONLY | O_DIRECTORY, 0);
+}
+static void sh_ls_join(const char* dir, const char* name, char* out, int cap) {
+    int dl = (int)strlen(dir);
+    if (dl > 0 && dir[dl - 1] == '/') snprintf(out, (size_t)cap, "%s%s", dir, name);
+    else snprintf(out, (size_t)cap, "%s/%s", dir, name);
+}
+static void sh_ls_perms(const struct stat* st, char* out) {
+    if (st->flags & FS_FLAG_DIRECTORY) out[0] = 'd';
+    else if (st->flags & FS_FLAG_SYMLINK) out[0] = 'l';
+    else out[0] = '-';
+    static const char rwx[] = "rwxrwxrwx";
+    for (int i = 0; i < 9; i++)
+        out[1 + i] = (st->mode & (1u << (8 - i))) ? rwx[i] : '-';
+    out[10] = 0;
+}
+static void sh_ls_long(const char* name, const struct stat* st) {
+    char perm[11];
+    sh_ls_perms(st, perm);
+    printf("%s %u %u:%u %u %s\n", perm, st->nlink,
+           (unsigned int)st->uid, (unsigned int)st->gid,
+           (unsigned int)st->size, name);
+}
+static void sh_ls_dir(const char* path, int longfmt, int show_all) {
+    int fd = (int)sys_open(path, O_RDONLY | O_DIRECTORY, 0);
     if (fd < 0) {
-        struct stat st;
-        if (sys_stat(target, &st) == 0) {
-            if (longfmt) sh_ls_long(target, &st);
-            else printf("%s\n", target);
-            return;
-        }
-        printf("ls: %s: no such directory\n", target);
+        printf("ls: cannot open directory '%s'\n", path);
         return;
     }
+    static struct sh_ls_entry entries[SH_LS_MAX];
+    int count = 0;
     char name[128];
     long n;
     while ((n = sys_getdents(fd, name, sizeof(name))) > 0) {
-        if (!longfmt) { printf("%s\n", name); continue; }
+        if (!show_all && name[0] == '.') continue;
+        if (count >= SH_LS_MAX) break;
+        strncpy(entries[count].name, name, sizeof(entries[count].name) - 1);
+        entries[count].name[sizeof(entries[count].name) - 1] = 0;
         char full[384];
-        int tl = (int)strlen(target);
-        if (tl > 0 && target[tl - 1] == '/') snprintf(full, sizeof(full), "%s%s", target, name);
-        else snprintf(full, sizeof(full), "%s/%s", target, name);
+        sh_ls_join(path, name, full, sizeof(full));
         struct stat st;
-        if (sys_stat(full, &st) == 0) sh_ls_long(name, &st);
-        else printf("%s\n", name);
+        entries[count].is_dir = (sys_stat(full, &st) == 0 &&
+                                 (st.flags & FS_FLAG_DIRECTORY)) ? 1 : 0;
+        count++;
     }
     sys_close(fd);
+    sh_ls_sort(entries, count);
+    for (int i = 0; i < count; i++) {
+        if (!longfmt) {
+            printf("%s%s\n", entries[i].name, entries[i].is_dir ? "/" : "");
+        } else {
+            char full[384];
+            sh_ls_join(path, entries[i].name, full, sizeof(full));
+            struct stat st;
+            if (sys_stat(full, &st) == 0) sh_ls_long(entries[i].name, &st);
+            else printf("%s\n", entries[i].name);
+        }
+    }
+}
+static void sh_ls_one(const char* path, int longfmt, int show_all) {
+    struct stat st;
+    if (sys_stat(path, &st) < 0) {
+        printf("ls: cannot access '%s': No such file or directory\n", path);
+        return;
+    }
+    if (st.flags & FS_FLAG_DIRECTORY) {
+        sh_ls_dir(path, longfmt, show_all);
+    } else if (longfmt) {
+        sh_ls_long(path, &st);
+    } else {
+        printf("%s\n", path);
+    }
+}
+static void sh_ls(char** argv) {
+    int longfmt = 0, show_all = 0;
+    const char* paths[16];
+    int npaths = 0;
+    for (int i = 1; argv[i]; i++) {
+        if (argv[i][0] == '-' && argv[i][1]) {
+            for (const char* p = argv[i] + 1; *p; p++) {
+                if (*p == 'l') longfmt = 1;
+                else if (*p == 'a') show_all = 1;
+                else if (*p == '1') { /* one per line: always */ }
+                else { printf("ls: invalid option -- '%c'\n", *p); return; }
+            }
+        } else if (npaths < (int)(sizeof(paths) / sizeof(paths[0]))) {
+            paths[npaths++] = argv[i];
+        }
+    }
+    if (npaths == 0) {
+        char cwdbuf[160];
+        if (sys_getcwd(cwdbuf, sizeof(cwdbuf)) < 0) strcpy(cwdbuf, "/");
+        sh_ls_one(cwdbuf, longfmt, show_all);
+        return;
+    }
+    if (npaths == 1) {
+        sh_ls_one(paths[0], longfmt, show_all);
+        return;
+    }
+    for (int i = 0; i < npaths; i++) {
+        if (i > 0) putchar('\n');
+        printf("%s:\n", paths[i]);
+        sh_ls_one(paths[i], longfmt, show_all);
+    }
 }
 
 static void sh_rmdir(char** argv) {
@@ -390,7 +469,7 @@ static void run_builtin(char** argv, int* handled) {
         while (argv[argc]) argc++;
         sshkey_cmd(argc, argv);
     } else if (!strcmp(argv[0], "help")) {
-        printf("builtins: cd pwd ls [-l] cat touch rm rmdir grep echo id whoami exit help\n");
+        printf("builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir grep echo id whoami exit help\n");
         printf("sshkey (root): sshkey add|list|remove <user> [base64-key]\n");
         printf("kernel cmds: uname uptime ps ifconfig df mkdir cp mv ...\n");
         printf("apps: hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano\n");

@@ -79,7 +79,7 @@ KnitOS 0.2.5 (dev-disk-AHCI-PCI)
 - `chmod`, `chown`, `chgrp`, `su`, `useradd`, `userdel`
 - Independent shell **sessions**
 - Line editor: history, Tab-completion, cursor movement
-- User-space CLI tools over SSH: `ls -l`, `grep [-i] [-n] [-v]`, `rmdir`, full-screen `nano` editor (`^O`/`^S` save, `^X` exit), `sshkey`
+- User-space CLI tools over SSH: `ls [-l] [-a] [path...]` (sorted, hidden files only with `-a`), `grep [-i] [-n] [-v]`, `rmdir`, full-screen `nano` editor (`^O`/`^S` save, `^X` exit), `sshkey`
 
 </td></tr>
 </table>
