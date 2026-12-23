@@ -71,6 +71,8 @@ typedef long ssize_t;
 #define SYS_CHILD_COUNT 57
 #define SYS_RENAME      58
 #define SYS_READ_NB     59
+#define SYS_SYMLINK     60
+#define SYS_READLINK    61
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -247,6 +249,14 @@ static inline long sys_chown(const char* path, unsigned int uid, unsigned int gi
 static inline long sys_link(const char* oldpath, const char* newpath) {
     return syscall3(SYS_LINK, (uint32_t)(unsigned long)oldpath,
                     (uint32_t)(unsigned long)newpath);
+}
+static inline long sys_symlink(const char* target, const char* linkpath) {
+    return syscall3(SYS_SYMLINK, (uint32_t)(unsigned long)target,
+                    (uint32_t)(unsigned long)linkpath);
+}
+static inline long sys_readlink(const char* path, char* buf, unsigned long cap) {
+    return syscall4(SYS_READLINK, (uint32_t)(unsigned long)path,
+                    (uint32_t)(unsigned long)buf, (uint32_t)cap);
 }
 static inline long sys_fsync(long fd) { return syscall2(SYS_FSYNC, (uint32_t)fd); }
 

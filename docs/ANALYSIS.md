@@ -409,3 +409,33 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   (`dist/knitos-0.5.0-x86.iso` SHA-256
   `dd2bbab1590d7a0103e4c002aaca9159ceb8a9ff83fff7df377c7a8de4612a60`);
   `install-smoke --skip-build` — PASS.
+
+## Русский язык как язык объяснения и новые инструменты (0.6.0)
+
+- Языковая политика зафиксирована в `docs/LANGUAGE_POLICY.ru.md` /
+  `docs/LANGUAGE_POLICY.md`: английский — машинный контракт (команды, флаги,
+  синтаксис, syscall/API, пути), русский и английский — равноправные языки
+  объяснения. Команды и синтаксис не переводятся.
+- Добавлены `docs/ARCHITECTURE.ru.md` и `docs/ARCHITECTURE.md` — полное
+  архитектурное руководство (загрузка, память/W^X и граница BSS 8 МиБ,
+  процессы, syscall, ФС, хранилище, сеть, userland, безопасность, тесты,
+  ограничения). Добавлены `docs/GLOSSARY.ru.md`/`docs/GLOSSARY.md` и русский
+  перевод `docs/FS.ru.md`. В `docs/SYSCALL_API.md` описаны вызовы 59–61.
+- `tools/check-docs.py` проверяет обязательные пары документов и учитывает
+  6 legacy-документов; цель `make docs-check` и шаг CI
+  `Check documentation parity`.
+- Инструменты: `find`, `ln` (hard/symlink), `readlink`, `cut`, `tr`, `xxd`,
+  `seq`, `basename`, `dirname`; добавлены `SYS_SYMLINK (60)` и
+  `SYS_READLINK (61)`. Все утилиты влезают в лимит 32 КиБ.
+- `tests/ssh-smoke.sh` проверяет новые утилиты и ссылки. Для существующего
+  стресс-теста параллельных SFTP-сессий добавлены увеличенные паузы и
+  однократный retry упавших сессий: при `MaxSessions=4` воркеры sshd после
+  многих предыдущих сессий иногда ещё учитываются. Это тестовая стабилизация,
+  не изменение семантики sshd.
+- Проверено на финальной сборке 0.6.0: `python3 tools/check-docs.py` — PASS;
+  `make -j` — PASS; `ssh-smoke --skip-build` — PASS; `ci-smoke` при 128 и
+  512 МиБ — PASS; `make release` — PASS (`dist/knitos-0.6.0-x86.iso` SHA-256
+  `ad57ea5e343446780210a5aa1edf9e57aed9353280a1f6986a13b8d46564bc74`);
+  `install-smoke --skip-build` — PASS.
+- Следующий этап: runtime-локализация help/ошибок по `LANG` (без перевода
+  команд), UTF-8/кириллица в консоли, затем скриптовый shell и Lua.

@@ -877,6 +877,30 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                 return -1;
             return vfs_rename(a, b);
         }
+        case SYS_SYMLINK: {
+            char target[256], link[256];
+            if (user_str_copy(target, sizeof(target), (const char*)args->arg1, caller_cs, usermax) != 0)
+                return -1;
+            if (user_str_copy(link, sizeof(link), (const char*)args->arg2, caller_cs, usermax) != 0)
+                return -1;
+            return vfs_symlink(target, link);
+        }
+        case SYS_READLINK: {
+            char path[256], abs[256], out[256];
+            if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
+                return -1;
+            unsigned long cap = (unsigned long)args->arg3;
+            if (cap == 0 || !args->arg2) return -1;
+            if (utils_resolve_path(path, abs, sizeof(abs)) != 0) return -1;
+            int n = fs_readlink(abs, out, sizeof(out));
+            if (n < 0) return -1;
+            size_t len = (size_t)n;
+            if (len >= cap) len = cap - 1;
+            out[len] = 0;
+            if (user_copy_out((void*)args->arg2, out, len + 1, caller_cs, usermax) != 0)
+                return -1;
+            return (long)len;
+        }
         case SYS_REAP:
             return task_reap_child();
         case SYS_CHILD_COUNT:

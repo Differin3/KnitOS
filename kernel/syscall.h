@@ -68,6 +68,8 @@
 #define SYS_CHILD_COUNT 57   /* число живых (не-zombie) детей задачи */
 #define SYS_RENAME      58   /* rename(oldpath, newpath) */
 #define SYS_READ_NB     59   /* неблокирующий read (PTY slave / консоль) */
+#define SYS_SYMLINK     60   /* symlink(target, linkpath) */
+#define SYS_READLINK    61   /* readlink(path, buf, cap) -> length */
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {

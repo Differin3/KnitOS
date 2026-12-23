@@ -26,7 +26,8 @@ USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
 	user/mkdir.elf user/cp.elf user/mv.elf user/stat.elf user/chmod.elf user/chown.elf \
 	user/head.elf user/tail.elf user/wc.elf user/sort.elf user/uniq.elf user/tee.elf \
 	user/base64.elf user/sha256sum.elf user/tar.elf user/gzip.elf user/gunzip.elf \
-	user/zcat.elf user/zip.elf user/unzip.elf
+	user/zcat.elf user/zip.elf user/unzip.elf user/find.elf user/ln.elf user/readlink.elf \
+	user/cut.elf user/tr.elf user/xxd.elf user/seq.elf user/basename.elf user/dirname.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
@@ -536,11 +537,14 @@ kernel/drivers/network/http_protocol.o: $(HTTP_PROTOCOL_SRC) kernel/drivers/netw
 kernel/drivers/network/http_gzip.o: $(HTTP_GZIP_SRC) kernel/drivers/network/http_gzip.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/http_gzip.o $(HTTP_GZIP_SRC)
 
+docs-check:
+	$(PYTHON) tools/check-docs.py
+
 clean:
 	rm -f $(KERNEL_OBJ) $(KERNEL_BIN) $(USER_IMG) $(ISO) user/*.o user/*.elf user/lib/*.o boot/trampoline.bin
 	rm -rf $(RELEASE_DIR)
 
-.PHONY: all check clean release install-disk
+.PHONY: all check clean release install-disk docs-check
 
 kernel/crypto/crypto_selftest.o: kernel/crypto/crypto_selftest.cpp kernel/crypto/sha256.h kernel/crypto/chacha20poly1305.h kernel/crypto/x25519.h kernel/crypto/ed25519.h
 	$(CC) $(CFLAGS) -c -o kernel/crypto/crypto_selftest.o kernel/crypto/crypto_selftest.cpp

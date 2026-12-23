@@ -104,6 +104,16 @@
   и сокет закрывается только при переходе `1 → 0`. Ядровые сокеты, не
   попавшие в fd-таблицы (`refs == 0`), закрываются по `owner_pid`.
 
+### Неблокирующее чтение и ссылки (59–61)
+- `SYS_READ_NB (59)` — args: `fd`, `buf`, `len`; неблокирующее чтение
+  (PTY slave/консоль); в user space — `sys_read_nb()`.
+- `SYS_SYMLINK (60)` — args: `const char* target`, `const char* linkpath`;
+  создать symlink. `linkpath` разрешается относительно cwd; цель хранится
+  как передана (в `ln -s` относительная цель приводится к абсолютной).
+- `SYS_READLINK (61)` — args: `const char* path`, `char* buf`, `unsigned long cap`;
+  вернуть длину цели symlink и записать её с NUL-терминатором в `buf`
+  (не более `cap-1` байт).
+
 ### Криптография (`SYS_CRYPTO`, 49)
 - Аргумент — `struct kcrypto_req` (см. `user/syscall.h`), операции:
   `KC_SHA256`, `KC_HMAC_SHA256`, `KC_AEAD_ENC`, `KC_AEAD_DEC`, `KC_X25519`,

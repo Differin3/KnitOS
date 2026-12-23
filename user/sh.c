@@ -453,6 +453,7 @@ static void sh_print_help(void) {
     printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
     printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server\n");
     printf("  coreutils: mkdir cp mv stat chmod chown head tail wc sort uniq tee base64 sha256sum\n");
+    printf("  tools:    find ln readlink cut tr xxd seq basename dirname tar gzip gunzip zcat zip unzip\n");
     printf("  shell:    pipeline |, redirection < > >>; binaries searched in /tmp /bin /usr/bin\n");
     printf("  nano <file>   editor (^O/^S save, ^X exit, arrows, Home/End)\n");
     printf("  ftop [N]      resource monitor\n");

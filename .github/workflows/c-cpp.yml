@@ -38,6 +38,9 @@ jobs:
           grub-mkrescue --version
           xorriso --version | head -1
 
+      - name: Check documentation parity
+        run: python3 tools/check-docs.py
+
       - name: Clean build
         run: make clean && make -j"$(nproc)"
 

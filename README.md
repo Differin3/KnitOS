@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.5.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.6.0-informational.svg)](#)
 
 **English · [Русский](README.ru.md)**
 
@@ -40,7 +40,7 @@ KnitOS is a monolithic **32-bit x86** kernel that boots via **GRUB Multiboot2** 
 It targets both **VGA text mode** and **framebuffer** consoles, runs in QEMU, and can be exercised over a **serial console** (`COM1`) — which makes it easy to script and test.
 
 ```
-KnitOS 0.5.0 (dev-disk-AHCI-PCI)
+KnitOS 0.6.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Features
@@ -84,6 +84,8 @@ KnitOS 0.5.0 (dev-disk-AHCI-PCI)
 - Line editor: history, Tab-completion, cursor movement
 - User-space CLI tools over SSH: `ls [-l] [-a] [path...]` (sorted, hidden files only with `-a`), `grep [-i] [-n] [-v]`, `rmdir`, full-screen `nano` editor (`^O`/`^S` save, `^X` exit), `sshkey`, plus native coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`) and shell pipelines/redirection (`|`, `<`, `>`, `>>`)
 - Archives & compression: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE comes from a small vendored **miniz** core (the 32 KiB RAMFS file limit is kept by linking only the needed compressor or decompressor half per ELF)
+- Search, links and text tools: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; the `symlink`/`readlink` syscalls were added for them
+- Russian is a first-class documentation language: policy, terminology and the architecture guide are maintained in Russian and English on equal terms — see [docs/LANGUAGE_POLICY.md](docs/LANGUAGE_POLICY.md) and [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
 
 </td></tr>
 </table>
@@ -192,7 +194,7 @@ image directly (no ISO):
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.5.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.6.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -254,6 +256,19 @@ the userland utilities below and work in pipelines.
 `cp` is non-recursive; `tail`, `sort`, `uniq` and `base64` read at most
 200 KiB. Userland binaries are separate freestanding ELFs packed into
 `boot/user.img`.
+
+### Search, links and text tools
+
+| Command | Description |
+|---------|-------------|
+| `find [path...] [-name PATTERN] [-type f\|d]` | Recursively list matching paths (`*`/`?` patterns) |
+| `ln [-s] target link` | Hard link, or symbolic link (`-s`; target is resolved to an absolute path) |
+| `readlink link` | Print a symbolic-link target |
+| `cut -d DELIM -f LIST [file]` | Select fields; `LIST` supports `1,3` and `2-4` |
+| `tr [-d] [-s] SET1 [SET2]` | Translate bytes (`a-z A-Z`), delete (`-d`), squeeze (`-s`) |
+| `xxd [file]` | Hex + ASCII dump (no reverse mode) |
+| `seq [first [step]] last` | Integer sequence |
+| `basename path` / `dirname path` | Base name / directory part |
 
 ### Archives, compression and the 32 KiB limit
 
@@ -397,7 +412,9 @@ and fetching it from the boot `httpd` on :8080 (including nested CSS, SVG and
 WOFF2 assets with correct Content-Type), user-shell tools (`ls -l`,
 `grep`, `rmdir`, `date`, interactive `nano` edit/save through a PTY),
 userland coreutils and shell redirection/pipelines, archive utilities
-(`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip` incl. host-side validation), an
+(`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip` incl. host-side validation),
+search/link/text tools (`find`, `ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`,
+`basename`, `dirname`), an
 interactive session idling for 70 s, loss-free 20 KB output, host-key
 persistence across a reboot, and `sshd.conf` options (port, banner,
 password/root toggles, `MaxSessions`)
@@ -418,6 +435,10 @@ Logs: `logs/auto-test.log`, `logs/qemu-serial.log`. See [docs/NETWORK_TESTS.md](
 
 ## Documentation
 
+- [Architecture guide](docs/ARCHITECTURE.md) ([по-русски](docs/ARCHITECTURE.ru.md))
+- [Language policy](docs/LANGUAGE_POLICY.md) ([по-русски](docs/LANGUAGE_POLICY.ru.md))
+- [Glossary](docs/GLOSSARY.md) ([по-русски](docs/GLOSSARY.ru.md))
+- [MOS filesystem](docs/FS.md) ([по-русски](docs/FS.ru.md))
 - [Driver manager](docs/DRIVER_MANAGER.md)
 - [Kernel API](docs/KERNEL_API.md)
 - [Syscall API](docs/SYSCALL_API.md)

@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.5.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.6.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -40,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.5.0 (dev-disk-AHCI-PCI)
+KnitOS 0.6.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -84,6 +84,8 @@ KnitOS 0.5.0 (dev-disk-AHCI-PCI)
 - Редактор строки: история, автодополнение Tab, перемещение курсора
 - Пользовательские CLI-инструменты поверх SSH: `ls [-l] [-a] [path...]` (с сортировкой, скрытые файлы — только с `-a`), `grep [-i] [-n] [-v]`, `rmdir`, полноэкранный `nano` (`^O`/`^S` — сохранить, `^X` — выход), `sshkey`, а также нативные coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`) и конвейеры/перенаправления shell (`|`, `<`, `>`, `>>`)
 - Архивы и сжатие: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE взят из небольшого vendored-ядра **miniz** (лимит файла RAMFS 32 КиБ сохранён: в каждый ELF линкуется только нужная половина — компрессор или декомпрессор)
+- Поиск, ссылки и текст: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; для них добавлены системные вызовы `symlink`/`readlink`
+- Русский — полноценный язык документации: политика, глоссарий и архитектурное руководство ведутся на русском и английском на равных — см. [docs/LANGUAGE_POLICY.ru.md](docs/LANGUAGE_POLICY.ru.md) и [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
 
 </td></tr>
 </table>
@@ -191,7 +193,7 @@ BIOS-загрузочный образ диска:
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.5.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.6.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -253,6 +255,19 @@ User shell поддерживает конвейеры (`|`), перенапра
 `cp` не рекурсивный; `tail`, `sort`, `uniq` и `base64` читают вход до
 200 КиБ. Userland-бинарники — отдельные freestanding ELF, упакованные в
 `boot/user.img`.
+
+### Поиск, ссылки и текст
+
+| Команда | Описание |
+|---------|----------|
+| `find [path...] [-name PATTERN] [-type f\|d]` | Рекурсивно печатать подходящие пути (шаблоны `*`/`?`) |
+| `ln [-s] target link` | Жёсткая ссылка или symlink (`-s`; цель приводится к абсолютному пути) |
+| `readlink link` | Показать цель symlink |
+| `cut -d DELIM -f LIST [file]` | Выбрать поля; `LIST` понимает `1,3` и `2-4` |
+| `tr [-d] [-s] SET1 [SET2]` | Замена байтов (`a-z A-Z`), удаление (`-d`), сжатие повторов (`-s`) |
+| `xxd [file]` | Hex + ASCII дамп (без обратного режима) |
+| `seq [first [step]] last` | Последовательность целых чисел |
+| `basename path` / `dirname path` | Базовое имя / каталог пути |
 
 ### Архивы, сжатие и лимит 32 КиБ
 
@@ -398,7 +413,9 @@ tests/ci-smoke.sh --skip-build # использовать уже собранн�
 интерактивное редактирование и сохранение в `nano` через PTY),
 userland coreutils и перенаправления/конвейеры shell, архивы
 (`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip`, включая проверку host-клиентом),
-интерактивную сессию после 70 с простоя, целостность вывода ~20 КБ,
+поиск/ссылки/текст (`find`, `ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`,
+`basename`, `dirname`), интерактивную сессию после 70 с простоя, целостность
+вывода ~20 КБ,
 сохранение ключа хоста после перезагрузки и опции `sshd.conf` (порт, баннер,
 отключение пароля/root, `MaxSessions`) (нужен OpenSSH client: `ssh`, `sftp`,
 `scp`, `ssh-keygen`):
@@ -418,6 +435,10 @@ tests\auto-test.bat
 
 ## Документация
 
+- [Архитектура KnitOS](docs/ARCHITECTURE.ru.md) ([in English](docs/ARCHITECTURE.md))
+- [Языковая политика](docs/LANGUAGE_POLICY.ru.md) ([in English](docs/LANGUAGE_POLICY.md))
+- [Глоссарий](docs/GLOSSARY.ru.md) ([in English](docs/GLOSSARY.md))
+- [Файловая система MOS](docs/FS.ru.md) ([in English](docs/FS.md))
 - [Driver manager](docs/DRIVER_MANAGER.md)
 - [Kernel API](docs/KERNEL_API.md)
 - [Syscall API](docs/SYSCALL_API.md)

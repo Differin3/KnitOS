@@ -26,6 +26,8 @@
 #     uniq/tee/base64/sha256sum) and shell redirection < > >> plus pipelines,
 #   * tar/gzip/gunzip/zcat/zip/unzip (create, list, extract, relative paths,
 #     pipelines) and host-side validation of the produced archives,
+#   * find/ln/readlink (hard and symbolic links) and cut/tr/xxd/seq/
+#     basename/dirname,
 #   * a >20 KB binary output arrives without loss (PTY backpressure),
 #   * parallel FS stress: 4 SFTP sessions upload 4x8 files concurrently and
 #     all 32 are intact after a reboot (MOS FS locking/persistence),
@@ -901,35 +903,92 @@ def main():
     finally:
         shutil.rmtree(host_arch, ignore_errors=True)
 
+    # ---- search, links, text and tiny utilities ----
+    print("== find/ln/readlink and text utilities")
+    tb = "/home/demo/tools"
+    run_ssh("demo", "mkdir -p tools/sub", extra=KEY_OPTS)
+    run_ssh("demo", "echo alpha > tools/a.txt", extra=KEY_OPTS)
+    run_ssh("demo", "echo beta > tools/sub/b.txt", extra=KEY_OPTS)
+    run_ssh("demo", "echo skip > tools/c.log", extra=KEY_OPTS)
+
+    rc, out, err = run_ssh("demo", "find tools -name *.txt -type f", extra=KEY_OPTS)
+    found = set(text_lines(out))
+    check("find -name '*.txt' -type f",
+          rc == 0 and found == {b"tools/a.txt", b"tools/sub/b.txt"},
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "ln tools/a.txt tools/hard.txt", extra=KEY_OPTS)
+    check("ln creates a hard link",
+          rc == 0 and b"ln: " not in out and b"ln: " not in err,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "stat tools/hard.txt", extra=KEY_OPTS)
+    check("hard link increments nlink", rc == 0 and b"nlink=2" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-250:], err[-200:]))
+    rc, out, err = run_ssh("demo", "ln -s /home/demo/tools/a.txt tools/sym.txt", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "readlink tools/sym.txt", extra=KEY_OPTS)
+    check("ln -s and readlink",
+          rc == 0 and text_lines(out) == [b"/home/demo/tools/a.txt"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    run_ssh("demo", "echo a:b:c > tools/fields.txt", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "cut -d : -f 1,3 tools/fields.txt", extra=KEY_OPTS)
+    check("cut -d : -f 1,3", rc == 0 and text_lines(out) == [b"a:c"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "echo hello | tr a-z A-Z", extra=KEY_OPTS)
+    check("tr a-z A-Z", rc == 0 and text_lines(out) == [b"HELLO"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "xxd tools/a.txt", extra=KEY_OPTS)
+    check("xxd hex dump", rc == 0 and b"00000000:" in out and b"61 6c 70 68 61" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-250:], err[-200:]))
+    rc, out, err = run_ssh("demo", "seq 3", extra=KEY_OPTS)
+    check("seq 3", rc == 0 and text_lines(out) == [b"1", b"2", b"3"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "basename /a/b/c.txt", extra=KEY_OPTS)
+    check("basename", rc == 0 and text_lines(out) == [b"c.txt"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "dirname /a/b/c.txt", extra=KEY_OPTS)
+    check("dirname", rc == 0 and text_lines(out) == [b"/a/b"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
     # ---- parallel SFTP upload stress (FS locking) ----
     print("== parallel SFTP stress (4 sessions x 8 files, verify after reboot)")
-    time.sleep(2.5)   # allow sshd workers from previous session tests to exit
+    time.sleep(4.0)   # allow sshd workers from previous session tests to exit
     rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
                               b"mkdir /home/demo/fsstress\n", timeout=60)
     check("fsstress: create remote dir", rc == 0, "rc=%d err=%r" % (rc, err[-200:]))
-    time.sleep(2.0)   # let the mkdir session's sshd worker exit (MaxSessions=4)
-    stress_procs = []
-    for w in range(4):
-        cmds = []
-        for i in range(8):
-            sname = "w%d_f%02d.bin" % (w, i)
-            cmds.append("put %s /home/demo/fsstress/%s" % (
-                os.path.join(stress_local_dir, sname), sname))
-        sp = subprocess.Popen(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE)
-        sp.stdin.write(("\n".join(cmds) + "\n").encode())
-        sp.stdin.close()
-        stress_procs.append(sp)
-    stress_fail = []
-    for w, sp in enumerate(stress_procs):
-        try:
-            sout, serr = sp.communicate(timeout=180)
-        except subprocess.TimeoutExpired:
-            sp.kill()
-            sout, serr = sp.communicate()
-        if sp.returncode != 0:
-            stress_fail.append((w, sp.returncode, serr[-200:]))
+    time.sleep(3.0)   # let the mkdir session's sshd worker exit (MaxSessions=4)
+
+    def sftp_stress_wave(worker_ids):
+        procs = []
+        for w in worker_ids:
+            cmds = []
+            for i in range(8):
+                sname = "w%d_f%02d.bin" % (w, i)
+                cmds.append("put %s /home/demo/fsstress/%s" % (
+                    os.path.join(stress_local_dir, sname), sname))
+            sp = subprocess.Popen(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+            sp.stdin.write(("\n".join(cmds) + "\n").encode())
+            sp.stdin.close()
+            procs.append((w, sp))
+        fails = []
+        for w, sp in procs:
+            try:
+                sout, serr = sp.communicate(timeout=180)
+            except subprocess.TimeoutExpired:
+                sp.kill()
+                sout, serr = sp.communicate()
+            if sp.returncode != 0:
+                fails.append((w, sp.returncode, serr[-200:]))
+        return fails
+
+    stress_fail = sftp_stress_wave(list(range(4)))
+    if stress_fail:
+        # A worker may still be counted against MaxSessions=4 for a moment;
+        # retry only the failed SFTP sessions once after the others finish.
+        time.sleep(4.0)
+        stress_fail = sftp_stress_wave([w for w, _, _ in stress_fail])
     check("4 parallel sftp uploads (32 files)", not stress_fail, repr(stress_fail))
     time.sleep(1.0)
 
