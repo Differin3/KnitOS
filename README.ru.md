@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.5.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -40,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.4.0 (dev-disk-AHCI-PCI)
+KnitOS 0.5.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -83,6 +83,7 @@ KnitOS 0.4.0 (dev-disk-AHCI-PCI)
 - Независимые сессии оболочки
 - Редактор строки: история, автодополнение Tab, перемещение курсора
 - Пользовательские CLI-инструменты поверх SSH: `ls [-l] [-a] [path...]` (с сортировкой, скрытые файлы — только с `-a`), `grep [-i] [-n] [-v]`, `rmdir`, полноэкранный `nano` (`^O`/`^S` — сохранить, `^X` — выход), `sshkey`, а также нативные coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`) и конвейеры/перенаправления shell (`|`, `<`, `>`, `>>`)
+- Архивы и сжатие: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE взят из небольшого vendored-ядра **miniz** (лимит файла RAMFS 32 КиБ сохранён: в каждый ELF линкуется только нужная половина — компрессор или декомпрессор)
 
 </td></tr>
 </table>
@@ -190,7 +191,7 @@ BIOS-загрузочный образ диска:
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.4.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.5.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -252,6 +253,32 @@ User shell поддерживает конвейеры (`|`), перенапра
 `cp` не рекурсивный; `tail`, `sort`, `uniq` и `base64` читают вход до
 200 КиБ. Userland-бинарники — отдельные freestanding ELF, упакованные в
 `boot/user.img`.
+
+### Архивы, сжатие и лимит 32 КиБ
+
+| Команда | Описание |
+|---------|----------|
+| `tar cf archive [-C dir] paths...` | Создать несжатый ustar-архив; `-` — stdout |
+| `tar tf archive` / `tar xf archive [-C dir]` | Список / распаковка; `-` — stdin |
+| `gzip [-c] [-k] [-1..-9] [file...]` | Сжать gzip-член (file → `file.gz`; `-c`/без файла → stdout) |
+| `gunzip [-c] [-k] [file.gz...]` | Распаковать (file.gz → file; `-c`/без файла → stdout) |
+| `zcat file.gz` | Распаковать в stdout |
+| `zip [-r] archive.zip files...` | Создать ZIP (каталоги рекурсивно, deflate + data descriptors) |
+| `unzip [-l] [-d dir] archive.zip` | Список или распаковка stored/deflated ZIP |
+
+`tar` сам не сжимает; для `.tar.gz` используются конвейеры:
+
+```sh
+tar cf - dir | gzip > dir.tar.gz
+gunzip < dir.tar.gz | tar xf -
+```
+
+`tar` сохраняет обычные файлы и каталоги (symlinks и extended/PAX-метаданные
+пропускаются); `gunzip` обрабатывает один gzip-член и проверяет CRC/ISIZE;
+`unzip` поддерживает stored/deflated записи, без шифрования и ZIP64. Пути при
+распаковке `tar`/`unzip` проверяются (абсолютные пути и компоненты `..`
+отклоняются). Userland ELF по-прежнему ограничены 32 КиБ из-за RAMFS, поэтому
+код компрессора и декомпрессора линкуется в разные бинарники.
 
 ### Система и сессии
 
@@ -369,7 +396,8 @@ tests/ci-smoke.sh --skip-build # использовать уже собранн�
 на :8080 (включая вложенные CSS/SVG/WOFF2 с корректным Content-Type),
 пользовательские инструменты (`ls -l`, `grep`, `rmdir`, `date`,
 интерактивное редактирование и сохранение в `nano` через PTY),
-userland coreutils и перенаправления/конвейеры shell,
+userland coreutils и перенаправления/конвейеры shell, архивы
+(`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip`, включая проверку host-клиентом),
 интерактивную сессию после 70 с простоя, целостность вывода ~20 КБ,
 сохранение ключа хоста после перезагрузки и опции `sshd.conf` (порт, баннер,
 отключение пароля/root, `MaxSessions`) (нужен OpenSSH client: `ssh`, `sftp`,

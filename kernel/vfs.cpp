@@ -108,8 +108,20 @@ int vfs_mkdir(const char* path) {
 }
 
 int vfs_rename(const char* a, const char* b) {
-    FsGuard guard; return fs_rename(a, b); }
+    FsGuard guard;
+    char aa[256], bb[256];
+    if (vfs_abs_path(a, aa, sizeof(aa)) != 0 || vfs_abs_path(b, bb, sizeof(bb)) != 0) return -1;
+    return fs_rename(aa, bb);
+}
 int vfs_symlink(const char* t, const char* l) {
-    FsGuard guard; return fs_symlink(t, l); }
+    FsGuard guard;
+    char ll[256];
+    if (vfs_abs_path(l, ll, sizeof(ll)) != 0) return -1;
+    return fs_symlink(t, ll);
+}
 int vfs_link(const char* a, const char* b) {
-    FsGuard guard; return fs_link(a, b); }
+    FsGuard guard;
+    char aa[256], bb[256];
+    if (vfs_abs_path(a, aa, sizeof(aa)) != 0 || vfs_abs_path(b, bb, sizeof(bb)) != 0) return -1;
+    return fs_link(aa, bb);
+}

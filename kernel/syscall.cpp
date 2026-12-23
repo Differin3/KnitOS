@@ -16,6 +16,7 @@
 #include "drivers/power/acpi.h"
 #include "pipe.h"
 #include "pty.h"
+#include "utils.h"
 #include "crypto/sha256.h"
 #include "crypto/chacha20poly1305.h"
 #include "crypto/x25519.h"
@@ -317,7 +318,7 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             char path[256];
             if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
                 return -1;
-            if (fs_stat(path, &st) != 0) return -1;
+            if (vfs_stat(path, &st) != 0) return -1;
             if (args->arg2) {
                 if (user_copy_out((void*)args->arg2, &st, sizeof(st), caller_cs, usermax) != 0)
                     return -1;
@@ -344,7 +345,7 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             char a[256], b[256];
             if (user_str_copy(a, sizeof(a), (const char*)args->arg1, caller_cs, usermax) != 0) return -1;
             if (user_str_copy(b, sizeof(b), (const char*)args->arg2, caller_cs, usermax) != 0) return -1;
-            return fs_link(a, b);
+            return vfs_link(a, b);
         }
         case SYS_UNLINK: {
             char path[256];
@@ -356,13 +357,17 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             char path[256];
             if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
                 return -1;
-            return fs_chmod(path, (uint16_t)args->arg2);
+            char abs[256];
+            if (utils_resolve_path(path, abs, sizeof(abs)) != 0) return -1;
+            return fs_chmod(abs, (uint16_t)args->arg2);
         }
         case SYS_CHOWN: {
             char path[256];
             if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
                 return -1;
-            return fs_chown(path, (uint16_t)args->arg2, (uint16_t)args->arg3);
+            char abs[256];
+            if (utils_resolve_path(path, abs, sizeof(abs)) != 0) return -1;
+            return fs_chown(abs, (uint16_t)args->arg2, (uint16_t)args->arg3);
         }
         case SYS_SYNC:
             return fs_sync();

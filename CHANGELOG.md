@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0 — архивы и сжатие (2026-12-23)
+
+- Портировано минимальное ядро **miniz** (raw DEFLATE/INFLATE + CRC-32;
+  `MINIZ_NO_STDIO`, `MINIZ_NO_TIME`, `MINIZ_NO_ARCHIVE_APIS`,
+  `TDEFL_LESS_MEMORY=1`; локальные shim-заголовки для libk). Исходники и
+  лицензия лежат в `user/lib/miniz/`.
+- Добавлены `tar` (ustar create/list/extract, `-C`, архивы через pipeline),
+  `gzip` (компрессор), `gunzip`/`zcat` (декомпрессор с проверкой CRC/ISIZE),
+  `zip`/`unzip` (deflate, data descriptors, рекурсия каталогов, `-l`/`-d`).
+- Лимит RAMFS-файла остался 32 КиБ: miniz-код разделён на deflate/inflate
+  объекты, каждый бинарник линкует только нужную половину, `-Os` +
+  `--gc-sections`; размеры ELF 5.6–22.5 КиБ.
+- Исправлена работа с относительными путями: `SYS_STAT` теперь идёт через
+  `vfs_stat`; `chmod`/`chown`/`link`/`rename`/`symlink` разрешают путь
+  относительно cwd задачи (это нужно и shell, и `tar -C`, и `zip`).
+- `tests/ssh-smoke.sh` проверяет tar/gzip/zip-раундтрип, относительные пути,
+  pipeline `tar|gzip`/`gunzip|tar`, а также чтение созданных архивов
+  host-инструментами (Python `tarfile`/`gzip`/`zipfile`).
+- Ограничения: `tar` пропускает symlink/PAX; `gunzip` читает один gzip-член;
+  `unzip` не поддерживает шифрование/ZIP64; `zip` не добавляет файлы в
+  существующий архив (создаёт заново).
+
 ## 0.4.0 — userland coreutils и shell-перенаправления (2026-12-23)
 
 - Добавлены 14 нативных userland-утилит: `mkdir`, `cp`, `mv`, `stat`,

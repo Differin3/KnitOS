@@ -357,3 +357,55 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   (`dist/knitos-0.4.0-x86.iso` SHA-256
   `1d237a7587857e73bcf18d6955fc2bb21a22f8c0b0b1917a9b8617e445bcaba0`);
   `install-smoke --skip-build` — PASS.
+
+## Архивы и сжатие (0.5.0)
+
+- В `user/lib/miniz/` вендорен `richgel999/miniz` (master на 2026-12-23):
+  `miniz.c`, `miniz_tdef.c`, `miniz_tinfl.c` и заголовки, без `miniz_zip.c`.
+  Конфигурация — только raw DEFLATE/INFLATE + CRC-32: `MINIZ_NO_STDIO`,
+  `MINIZ_NO_TIME`, `MINIZ_NO_ARCHIVE_APIS`, `MINIZ_NO_ZLIB_COMPATIBLE_NAMES`,
+  `TDEFL_LESS_MEMORY=1`. `user/lib/miniz_compat/` даёт минимальные
+  `stddef.h`/`stdlib.h`/`string.h`/`assert.h` с типами, совместимыми с libk
+  (`size_t` = `unsigned long` на i386). `miniz_export.h` — пустой
+  `MINIZ_EXPORT`.
+- Почему нельзя было просто поднять `RAMFS_FILE_MAX` до 64 КиБ: `ramfs`
+  хранит данные узлов в статическом BSS ядра. При 2 МиБ (64 × 32 КиБ) конец
+  BSS остаётся ниже 8 МиБ, а при 4 МиБ уходит в область PDE 2
+  (`[8MiB,12MiB)`), которую user-процессы используют под код; это ломает
+  ядро при работе в контексте user-задачи (в эксперименте переставали
+  подниматься сеть/sshd). Поэтому лимит возвращён к 32 КиБ, а бинарники
+  собираются раздельно:
+  - deflate: `miniz.c` с `MINIZ_NO_INFLATE_APIS` + `miniz_tdef.c`;
+  - inflate: `miniz.c` с `MINIZ_NO_DEFLATE_APIS` + `miniz_tinfl.c`;
+  - `-Os -ffunction-sections -fdata-sections` + `--gc-sections`, без
+    неиспользуемого `crypto.o`;
+  - полученные ELF: gzip 20.6 КиБ, gunzip 17.0 КиБ, zcat 5.7 КиБ,
+    tar 11.2 КиБ, zip 22.5 КиБ, unzip 18.9 КиБ.
+- `tar`: ustar-заголовки, рекурсия по каталогам через `getdents`, создание/
+  список/распаковка, `-C`, проверка checksum, санитизация путей, пропуск
+  symlink/неизвестных типов. Сжатие — композицией с `gzip` через pipeline.
+- `gzip`/`gunzip`: потоковые (буферы 4 КиБ), gzip-заголовок и trailer
+  (CRC32 + ISIZE) формируются/проверяются в userland; miniz отвечает только
+  за raw deflate/inflate. `gzip` только сжимает, `gunzip` только
+  распаковывает, `zcat` — тонкая обёртка над `gunzip -c`.
+- `zip`/`unzip`: контейнер ZIP реализован отдельно (метод 8 = raw deflate).
+  `zip` пишет local headers с флагом data descriptor (0x0008), 16-байтный
+  data descriptor и central directory; рекурсия по каталогам, каталоги —
+  отдельными записями. `unzip` ищет EOCD, читает central directory, для
+  каждой записи использует local header и потоково распаковывает ровно
+  `compressed_size` байт, проверяет CRC/размер; поддерживает stored/deflate,
+  `-l`, `-d dir`, санитизацию путей.
+- Попутно исправлены относительные пути на уровне syscall/VFS:
+  `SYS_STAT` использовал `fs_stat` вместо `vfs_stat` и не видел cwd/RAMFS;
+  `SYS_CHMOD`/`SYS_CHOWN`/`SYS_LINK`/`SYS_RENAME`/`SYS_SYMLINK` работали с
+  путём без разрешения относительно cwd. Теперь относительные пути работают
+  в shell (`ls arch3`, `stat arch3/src`), `tar -C` и `zip`.
+- Проверено вручную на VM300 и host: tar/gzip/zip, созданные KnitOS,
+  читаются host-инструментами (Python `tarfile`/`gzip`/`zipfile`), и наоборот
+  (host tar/gzip/zip распаковываются KnitOS).
+- Проверено на финальной сборке 0.5.0: `make -j` — PASS; `ssh-smoke
+  --skip-build` — PASS (включая все новые проверки архивов и host-валидацию);
+  `ci-smoke` при 128 и 512 МиБ — PASS; `make release` — PASS
+  (`dist/knitos-0.5.0-x86.iso` SHA-256
+  `dd2bbab1590d7a0103e4c002aaca9159ceb8a9ff83fff7df377c7a8de4612a60`);
+  `install-smoke --skip-build` — PASS.

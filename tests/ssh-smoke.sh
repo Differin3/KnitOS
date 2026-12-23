@@ -24,6 +24,8 @@
 #   * an interactive session survives > 60 s of idling,
 #   * userland coreutils (mkdir/cp/mv/stat/chmod/chown/head/tail/wc/sort/
 #     uniq/tee/base64/sha256sum) and shell redirection < > >> plus pipelines,
+#   * tar/gzip/gunzip/zcat/zip/unzip (create, list, extract, relative paths,
+#     pipelines) and host-side validation of the produced archives,
 #   * a >20 KB binary output arrives without loss (PTY backpressure),
 #   * parallel FS stress: 4 SFTP sessions upload 4x8 files concurrently and
 #     all 32 are intact after a reboot (MOS FS locking/persistence),
@@ -65,10 +67,13 @@ import selectors
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import gzip
+import zipfile
 
 root, img, logdir, qemu_bin = sys.argv[1:5]
 HOST_SSH_PORT = int(os.environ.get("SSH_TEST_PORT", "2222"))
@@ -787,6 +792,114 @@ def main():
     check("pipeline with output redirection",
           rc == 0 and text_lines(out) == [b"beta", b"alpha"],
           "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    # ---- archive utilities: tar, gzip/gunzip/zcat, zip/unzip ----
+    print("== archive utilities (tar/gzip/gunzip/zcat/zip/unzip)")
+    ar = "/home/demo/ar"
+
+    rc, out, err = run_ssh("demo", "mkdir -p ar/src/sub", extra=KEY_OPTS)
+    check("relative mkdir -p works", rc == 0 and b"failed" not in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "echo hello > ar/src/a.txt", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "echo world > ar/src/sub/b.txt", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "stat ar/src/a.txt", extra=KEY_OPTS)
+    check("relative path stat works", rc == 0 and b"size=6" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "tar cf %s/src.tar -C %s/src ." % (ar, ar), extra=KEY_OPTS)
+    check("tar creates an archive with -C",
+          rc == 0 and b"tar: " not in out and b"tar: " not in err,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "tar tf ar/src.tar", extra=KEY_OPTS)
+    members = set(text_lines(out))
+    check("tar lists members",
+          rc == 0 and {b".", b"./a.txt", b"./sub", b"./sub/b.txt"} <= members,
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+    rc, out, err = run_ssh("demo", "mkdir -p ar/out", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "tar xf ar/src.tar -C ar/out", extra=KEY_OPTS)
+    check("tar extracts relative archive into -C destination",
+          rc == 0 and b"tar: " not in out and b"tar: " not in err,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "cat ar/out/a.txt", extra=KEY_OPTS)
+    check("tar extracted a.txt", rc == 0 and text_lines(out) == [b"hello"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "cat ar/out/sub/b.txt", extra=KEY_OPTS)
+    check("tar extracted nested sub/b.txt", rc == 0 and text_lines(out) == [b"world"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "gzip -c ar/src/a.txt > ar/a.txt.gz", extra=KEY_OPTS)
+    check("gzip -c writes a gzip filter", rc == 0,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "gunzip -c ar/a.txt.gz", extra=KEY_OPTS)
+    check("gunzip -c round-trips the file", rc == 0 and text_lines(out) == [b"hello"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "zcat ar/a.txt.gz", extra=KEY_OPTS)
+    check("zcat decompresses to stdout", rc == 0 and text_lines(out) == [b"hello"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "gzip ar/src/a.txt", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "ls ar/src", extra=KEY_OPTS)
+    ls_lines = text_lines(out)
+    check("gzip file mode replaces a.txt with a.txt.gz",
+          rc == 0 and b"a.txt.gz" in ls_lines and b"a.txt" not in ls_lines,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "gunzip ar/src/a.txt.gz", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "cat ar/src/a.txt", extra=KEY_OPTS)
+    check("gunzip file mode restores a.txt", rc == 0 and text_lines(out) == [b"hello"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "tar cf - -C /home/demo/ar/src . | gzip > ar/src.tar.gz",
+                           extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "gunzip < ar/src.tar.gz | tar tf -", extra=KEY_OPTS)
+    members = set(text_lines(out))
+    check("tar|gzip and gunzip|tar pipelines",
+          rc == 0 and {b"./a.txt", b"./sub/b.txt"} <= members and b"tar: " not in err,
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "zip /home/demo/ar/src.zip ar/src", extra=KEY_OPTS)
+    check("zip creates an archive from a relative path",
+          rc == 0 and b"zip: " not in out and b"zip: " not in err,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "unzip -l ar/src.zip", extra=KEY_OPTS)
+    check("unzip -l lists files and directory entries",
+          rc == 0 and b"ar/src/a.txt" in out and b"ar/src/sub/b.txt" in out
+          and b"ar/src/sub/" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+    rc, out, err = run_ssh("demo", "unzip ar/src.zip -d ar/zout", extra=KEY_OPTS)
+    check("unzip extracts into -d destination",
+          rc == 0 and b"unzip: " not in out and b"unzip: " not in err,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "cat ar/zout/ar/src/a.txt", extra=KEY_OPTS)
+    check("unzip extracted a.txt", rc == 0 and text_lines(out) == [b"hello"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "cat ar/zout/ar/src/sub/b.txt", extra=KEY_OPTS)
+    check("unzip extracted nested sub/b.txt", rc == 0 and text_lines(out) == [b"world"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    host_arch = tempfile.mkdtemp(prefix="knit-arch-")
+    batch = (
+        "get /home/demo/ar/src.tar %s/src.tar\n"
+        "get /home/demo/ar/a.txt.gz %s/a.txt.gz\n"
+        "get /home/demo/ar/src.tar.gz %s/src.tar.gz\n"
+        "get /home/demo/ar/src.zip %s/src.zip\n"
+    ) % (host_arch, host_arch, host_arch, host_arch)
+    rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                              batch.encode(), timeout=60)
+    try:
+        host_ok = rc == 0
+        with tarfile.open(os.path.join(host_arch, "src.tar")) as t:
+            host_ok = host_ok and "./a.txt" in t.getnames()
+        with gzip.open(os.path.join(host_arch, "a.txt.gz"), "rb") as g:
+            host_ok = host_ok and g.read() == b"hello\n"
+        with tarfile.open(os.path.join(host_arch, "src.tar.gz"), "r:gz") as t:
+            host_ok = host_ok and "./sub/b.txt" in t.getnames()
+        with zipfile.ZipFile(os.path.join(host_arch, "src.zip")) as z:
+            host_ok = host_ok and z.testzip() is None and z.read("ar/src/sub/b.txt") == b"world\n"
+        check("host tar/gzip/zipfile read the KnitOS archives", host_ok,
+              "rc=%d err=%r" % (rc, err[-300:]))
+    except Exception as e:
+        check("host tar/gzip/zipfile read the KnitOS archives", False, repr(e))
+    finally:
+        shutil.rmtree(host_arch, ignore_errors=True)
 
     # ---- parallel SFTP upload stress (FS locking) ----
     print("== parallel SFTP stress (4 sessions x 8 files, verify after reboot)")

@@ -25,7 +25,8 @@ USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
 	user/sshd.elf user/ftop.elf user/sectest.elf user/sftp-server.elf user/nano.elf \
 	user/mkdir.elf user/cp.elf user/mv.elf user/stat.elf user/chmod.elf user/chown.elf \
 	user/head.elf user/tail.elf user/wc.elf user/sort.elf user/uniq.elf user/tee.elf \
-	user/base64.elf user/sha256sum.elf
+	user/base64.elf user/sha256sum.elf user/tar.elf user/gzip.elf user/gunzip.elf \
+	user/zcat.elf user/zip.elf user/unzip.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
@@ -174,8 +175,25 @@ user/demo3.elf: $(USER_DEMO3_SRC) user/syscall.h user/link.ld
 
 # ---- user-space library (libk) + crt0 + M1 test app ----
 USER_CFLAGS = -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
-	-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser
+	-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -Iuser/lib/miniz_compat
 USER_LIB_OBJ = user/lib/string.o user/lib/stdlib.o user/lib/stdio.o user/lib/crypto.o
+# Archive utilities do not need crypto/SSH helpers (keeps the ELFs under 32 KiB).
+USER_LIB_BASIC = user/lib/string.o user/lib/stdlib.o user/lib/stdio.o
+
+# vendored miniz (raw DEFLATE/inflate + CRC-32 only; see user/lib/miniz/README.md)
+MINIZ_COMMON_CFLAGS = $(USER_CFLAGS) -Os -ffunction-sections -fdata-sections -Iuser/lib/miniz \
+	-DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -DTDEFL_LESS_MEMORY=1
+MINIZ_DEFLATE_CFLAGS = $(MINIZ_COMMON_CFLAGS) -DMINIZ_NO_INFLATE_APIS
+MINIZ_INFLATE_CFLAGS = $(MINIZ_COMMON_CFLAGS) -DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_ARCHIVE_APIS
+MINIZ_DEPS = user/lib/miniz/miniz.h user/lib/miniz/miniz_common.h \
+	user/lib/miniz/miniz_tdef.h user/lib/miniz/miniz_tinfl.h user/lib/miniz/miniz_zip.h \
+	user/lib/miniz/miniz_export.h user/lib/miniz/miniz_port.h \
+	user/lib/miniz_compat/stddef.h user/lib/miniz_compat/stdlib.h \
+	user/lib/miniz_compat/string.h user/lib/miniz_compat/assert.h
+MINIZ_DEFLATE_OBJ = user/lib/miniz/miniz_def.o user/lib/miniz/miniz_tdef.o
+MINIZ_INFLATE_OBJ = user/lib/miniz/miniz_inf.o user/lib/miniz/miniz_tinfl.o
+ARCH_CFLAGS = $(USER_CFLAGS) -Os -ffunction-sections -fdata-sections
+ARCH_LDFLAGS = -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 --gc-sections
 
 user/crt0.o: user/crt0.asm
 	$(ASM) $(ASMFLAGS) -o user/crt0.o user/crt0.asm
@@ -252,6 +270,40 @@ user/%.elf: user/%.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h use
 	$(CC) $(USER_CFLAGS) -c -o user/$*.o user/$*.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o $@ user/crt0.o user/$*.o $(USER_LIB_OBJ)
+
+# Archive utilities that link the vendored miniz core.
+user/lib/miniz/miniz_def.o: user/lib/miniz/miniz.c $(MINIZ_DEPS)
+	$(CC) $(MINIZ_DEFLATE_CFLAGS) -c -o $@ $<
+user/lib/miniz/miniz_tdef.o: user/lib/miniz/miniz_tdef.c $(MINIZ_DEPS)
+	$(CC) $(MINIZ_DEFLATE_CFLAGS) -c -o $@ $<
+user/lib/miniz/miniz_inf.o: user/lib/miniz/miniz.c $(MINIZ_DEPS)
+	$(CC) $(MINIZ_INFLATE_CFLAGS) -c -o $@ $<
+user/lib/miniz/miniz_tinfl.o: user/lib/miniz/miniz_tinfl.c $(MINIZ_DEPS)
+	$(CC) $(MINIZ_INFLATE_CFLAGS) -c -o $@ $<
+
+user/gzip.elf: user/gzip.c user/crt0.o $(USER_LIB_BASIC) $(MINIZ_DEFLATE_OBJ) user/link.ld user/syscall.h user/lib/util.h
+	$(CC) $(ARCH_CFLAGS) -c -o user/gzip.o user/gzip.c
+	$(LD) $(ARCH_LDFLAGS) -o $@ user/crt0.o user/gzip.o $(USER_LIB_BASIC) $(MINIZ_DEFLATE_OBJ)
+
+user/zip.elf: user/zip.c user/crt0.o $(USER_LIB_BASIC) $(MINIZ_DEFLATE_OBJ) user/link.ld user/syscall.h user/lib/util.h
+	$(CC) $(ARCH_CFLAGS) -c -o user/zip.o user/zip.c
+	$(LD) $(ARCH_LDFLAGS) -o $@ user/crt0.o user/zip.o $(USER_LIB_BASIC) $(MINIZ_DEFLATE_OBJ)
+
+user/gunzip.elf: user/gunzip.c user/crt0.o $(USER_LIB_BASIC) $(MINIZ_INFLATE_OBJ) user/link.ld user/syscall.h user/lib/util.h
+	$(CC) $(ARCH_CFLAGS) -c -o user/gunzip.o user/gunzip.c
+	$(LD) $(ARCH_LDFLAGS) -o $@ user/crt0.o user/gunzip.o $(USER_LIB_BASIC) $(MINIZ_INFLATE_OBJ)
+
+user/unzip.elf: user/unzip.c user/crt0.o $(USER_LIB_BASIC) $(MINIZ_INFLATE_OBJ) user/link.ld user/syscall.h user/lib/util.h
+	$(CC) $(ARCH_CFLAGS) -c -o user/unzip.o user/unzip.c
+	$(LD) $(ARCH_LDFLAGS) -o $@ user/crt0.o user/unzip.o $(USER_LIB_BASIC) $(MINIZ_INFLATE_OBJ)
+
+user/tar.elf: user/tar.c user/crt0.o $(USER_LIB_BASIC) user/link.ld user/syscall.h user/lib/util.h
+	$(CC) $(ARCH_CFLAGS) -c -o user/tar.o user/tar.c
+	$(LD) $(ARCH_LDFLAGS) -o $@ user/crt0.o user/tar.o $(USER_LIB_BASIC)
+
+user/zcat.elf: user/zcat.c user/crt0.o $(USER_LIB_BASIC) user/link.ld user/syscall.h user/lib/util.h
+	$(CC) $(ARCH_CFLAGS) -c -o user/zcat.o user/zcat.c
+	$(LD) $(ARCH_LDFLAGS) -o $@ user/crt0.o user/zcat.o $(USER_LIB_BASIC)
 
 kernel/elf.o: $(ELF_SRC) kernel/elf.h kernel/serial_log.h
 	$(CC) $(CFLAGS) -c -o kernel/elf.o $(ELF_SRC)
