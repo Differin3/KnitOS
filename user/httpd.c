@@ -43,6 +43,13 @@ static const char* content_type(const char* path) {
     if (!strcmp(ext, "jpg") || !strcmp(ext, "jpeg")) return "image/jpeg";
     if (!strcmp(ext, "gif")) return "image/gif";
     if (!strcmp(ext, "ico")) return "image/x-icon";
+    if (!strcmp(ext, "webp")) return "image/webp";
+    if (!strcmp(ext, "woff2")) return "font/woff2";
+    if (!strcmp(ext, "woff")) return "font/woff";
+    if (!strcmp(ext, "ttf")) return "font/ttf";
+    if (!strcmp(ext, "otf")) return "font/otf";
+    if (!strcmp(ext, "mp4")) return "video/mp4";
+    if (!strcmp(ext, "webm")) return "video/webm";
     if (!strcmp(ext, "wasm")) return "application/wasm";
     return "application/octet-stream";
 }

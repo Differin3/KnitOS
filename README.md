@@ -25,6 +25,7 @@
 - [Run in QEMU](#run-in-qemu)
 - [First boot & login](#first-boot--login)
 - [Shell reference](#shell-reference)
+- [Publishing a website](#publishing-a-website)
 - [Testing & CI](#testing--ci)
 - [Documentation](#documentation)
 - [License](#license)
@@ -246,6 +247,32 @@ demo > _
 
 **Keyboard:** `Up`/`Down` history · `Tab` completion (2× list, 3× cycle) · `Left`/`Right`/`Home`/`End` cursor · `Ctrl+C` cancel · `Ctrl+L` clear.
 
+## Publishing a website
+
+The boot service `httpd` serves static files from `/www` on port 8080. `/www`
+is owned by `demo`, so the normal user can publish pages over SFTP/`scp` or
+edit them with `nano /www/index.html`.
+
+A template must be **built before upload**. Source-only templates (for example
+SCSS/Sass/TypeScript projects such as Cruip "Solid") need their compile step
+on the development machine (`npm install` / `npm run build`); upload the
+resulting `index.html` together with its compiled assets (`dist/css`,
+`dist/js`, `dist/images`, `dist/fonts`, …) and keep the directory structure.
+KnitOS `httpd` only serves existing files — it has no build step and no
+directory listing.
+
+```bash
+# from the directory containing the BUILT site (index.html + dist/)
+scp -P 22 -r ./index.html ./dist demo@<guest-ip>:/www/
+curl -I http://<guest-ip>:8080/
+```
+
+If the page shows raw text such as `// Font-size + Line-height ...` or
+`@mixin ...`, the file uploaded as `index.html` is an SCSS source, not HTML.
+Check with `curl http://<guest-ip>:8080/ | head`; local references such as
+`dist/css/style.css` must exist under `/www/dist/`. MIME types include HTML,
+CSS, JS, JSON, SVG, images, WOFF2/WOFF/TTF/OTF fonts, WebAssembly and video.
+
 ## Testing & CI
 
 Continuous integration builds the kernel and ISO on every push / pull request using the workflow in [`.github/workflows/c-cpp.yml`](.github/workflows/c-cpp.yml):
@@ -272,7 +299,8 @@ networking and checks the SSHv2 server with the host OpenSSH client: password
 and public-key auth, legacy FNV→PBKDF2 migration, `sshkey` management,
 rejected passwords/keys, the auth-attempt limit, parallel sessions, 64 KiB
 `sftp`/`scp` transfers and remote file operations, publishing `/www` as `demo`
-and fetching it from the boot `httpd` on :8080, user-shell tools (`ls -l`,
+and fetching it from the boot `httpd` on :8080 (including nested CSS, SVG and
+WOFF2 assets with correct Content-Type), user-shell tools (`ls -l`,
 `grep`, `rmdir`, `date`, interactive `nano` edit/save through a PTY), an
 interactive session idling for 70 s, loss-free 20 KB output, host-key
 persistence across a reboot, and `sshd.conf` options (port, banner,

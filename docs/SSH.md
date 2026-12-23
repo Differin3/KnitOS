@@ -261,6 +261,9 @@ ssh -i knit-key -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
 - `sshkey add|list|remove` и запрет для не-root;
 - SFTP/SCP: `put`/`get`/`ls -l`/`mkdir`/`rename`/`rm`/`rmdir` и 64-КБ
   передача через `sftp` и `scp` (SFTP-режим) с побайтовой сверкой;
+- вложенные ассеты сайта в `/www/assets/` (CSS, SVG, WOFF2): проверяются
+  HTTP-статус, байты и `Content-Type` (`text/css`, `image/svg+xml`,
+  `font/woff2`);
 - инструменты user-shell: `ls -l` (права/владелец/размер), скрытые файлы
   без/с `-a`, `ls` с несколькими путями, `grep`/`grep -n -i`/`grep -v`,
   `rmdir`, отсутствие лишней строки usage у `date`, `help`/`?` (builtins +

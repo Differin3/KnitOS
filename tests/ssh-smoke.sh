@@ -10,7 +10,8 @@
 #   * SFTP subsystem: sftp put/get/ls/mkdir/rename/rm/rmdir and scp
 #     upload/download of a 64 KiB file (OpenSSH SFTP mode),
 #   * demo can publish /www/smoke.html and replace /www/index.html, and the
-#     boot httpd (:8080) serves them (plus 404 for a missing file),
+#     boot httpd (:8080) serves them (plus 404 for a missing file); nested
+#     site assets (CSS, SVG, WOFF2) get correct Content-Type and bytes,
 #   * user-shell tools: ls -l (perms/owner/size), ls -a (dotfiles), ls with
 #     multiple paths, grep, rmdir, date, help/? (shell builtins + full kernel
 #     help), and nano editing a file over an interactive PTY
@@ -107,6 +108,18 @@ with open(www_local, "wb") as f:
     f.write(www_data)
 with open(www_index_local, "wb") as f:
     f.write(www_index_data)
+www_css_local = os.path.join(TMP, "www-app.css")
+www_svg_local = os.path.join(TMP, "www-logo.svg")
+www_woff_local = os.path.join(TMP, "www-font.woff2")
+www_css_data = b"body{color:#123456;font-family:'IBM Plex Sans',sans-serif}\n"
+www_svg_data = b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>\n'
+www_woff_data = b"wOF2" + bytes(range(48))
+with open(www_css_local, "wb") as f:
+    f.write(www_css_data)
+with open(www_svg_local, "wb") as f:
+    f.write(www_svg_data)
+with open(www_woff_local, "wb") as f:
+    f.write(www_woff_data)
 
 askpass_demo = os.path.join(TMP, "askpass-demo.sh")
 askpass_wrong = os.path.join(TMP, "askpass-wrong.sh")
@@ -464,8 +477,13 @@ def main():
 
     # ---- /www publishing + boot httpd static serving ----
     print("== /www publishing (demo) + httpd serving")
-    www_script = ("put %s /www/smoke.html\n"
-                  "put %s /www/index.html\n") % (www_local, www_index_local)
+    www_script = ("mkdir /www/assets\n"
+                  "put %s /www/smoke.html\n"
+                  "put %s /www/index.html\n"
+                  "put %s /www/assets/app.css\n"
+                  "put %s /www/assets/logo.svg\n"
+                  "put %s /www/assets/font.woff2\n") % (
+        www_local, www_index_local, www_css_local, www_svg_local, www_woff_local)
     rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
                               www_script.encode(), timeout=90)
     check("demo writes /www/smoke.html and replaces index.html", rc == 0,
@@ -498,6 +516,15 @@ def main():
           "status=%r body=%r" % (status, body[:120]))
     status, body, ctype = fetch("/definitely-missing.html")
     check("httpd returns 404 for missing file", status == 404, "status=%r" % status)
+    status, body, ctype = fetch("/assets/app.css")
+    check("httpd serves CSS asset", status == 200 and body == www_css_data and
+          "text/css" in ctype, "status=%r ctype=%r" % (status, ctype))
+    status, body, ctype = fetch("/assets/logo.svg")
+    check("httpd serves SVG asset", status == 200 and body == www_svg_data and
+          "image/svg+xml" in ctype, "status=%r ctype=%r" % (status, ctype))
+    status, body, ctype = fetch("/assets/font.woff2")
+    check("httpd serves WOFF2 font", status == 200 and body == www_woff_data and
+          "font/woff2" in ctype, "status=%r ctype=%r" % (status, ctype))
     time.sleep(0.5)
 
     # ---- user shell tools: ls -l, grep, rmdir, date, nano ----
