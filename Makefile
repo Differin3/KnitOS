@@ -22,7 +22,10 @@ USER_LAUNCHER_SRC = user/launcher.c
 USER_LINK = user/link.ld
 USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
 	user/argtest.elf user/ptytest.elf user/httpd.elf user/sh.elf user/ksshd.elf \
-	user/sshd.elf user/ftop.elf user/sectest.elf user/sftp-server.elf user/nano.elf
+	user/sshd.elf user/ftop.elf user/sectest.elf user/sftp-server.elf user/nano.elf \
+	user/mkdir.elf user/cp.elf user/mv.elf user/stat.elf user/chmod.elf user/chown.elf \
+	user/head.elf user/tail.elf user/wc.elf user/sort.elf user/uniq.elf user/tee.elf \
+	user/base64.elf user/sha256sum.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
@@ -243,6 +246,12 @@ user/launcher.elf: $(USER_LAUNCHER_SRC) user/syscall.h user/link.ld
 	$(CC) -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/launcher.o $(USER_LAUNCHER_SRC)
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 -o user/launcher.elf user/launcher.o
+
+# Native coreutils subset (mkdir/cp/mv/stat/chmod/chown/head/tail/wc/sort/uniq/tee/base64/sha256sum)
+user/%.elf: user/%.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h user/lib/util.h
+	$(CC) $(USER_CFLAGS) -c -o user/$*.o user/$*.c
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
+		-o $@ user/crt0.o user/$*.o $(USER_LIB_OBJ)
 
 kernel/elf.o: $(ELF_SRC) kernel/elf.h kernel/serial_log.h
 	$(CC) $(CFLAGS) -c -o kernel/elf.o $(ELF_SRC)

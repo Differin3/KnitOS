@@ -22,6 +22,8 @@
 #   * the auth attempt limit,
 #   * parallel sessions (two interactive + one exec at once),
 #   * an interactive session survives > 60 s of idling,
+#   * userland coreutils (mkdir/cp/mv/stat/chmod/chown/head/tail/wc/sort/
+#     uniq/tee/base64/sha256sum) and shell redirection < > >> plus pipelines,
 #   * a >20 KB binary output arrives without loss (PTY backpressure),
 #   * parallel FS stress: 4 SFTP sessions upload 4x8 files concurrently and
 #     all 32 are intact after a reboot (MOS FS locking/persistence),
@@ -690,6 +692,101 @@ def main():
     check("cat /tmp/sh.elf exits 0", rc == 0, "rc=%d err=%r" % (rc, err[-300:]))
     check("large output intact (%d bytes)" % sh_elf_out_len,
           len(out) == sh_elf_out_len, "got %d bytes, expected %d" % (len(out), sh_elf_out_len))
+
+    # ---- userland coreutils + shell redirection ----
+    print("== userland coreutils + shell redirection")
+    cu = "/home/demo/cu"
+
+    def text_lines(data):
+        return data.replace(b"\r\n", b"\n").strip().splitlines()
+
+    rc, out, err = run_ssh("demo", "mkdir -p %s/sub" % cu, extra=KEY_OPTS)
+    check("mkdir -p creates directories via userland utility",
+          rc == 0 and b"failed" not in out and b"Directory created" not in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "echo alpha > %s/a.txt" % cu, extra=KEY_OPTS)
+    check("shell redirection > creates a file", rc == 0 and b"not found" not in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "echo beta >> %s/a.txt" % cu, extra=KEY_OPTS)
+    check("shell redirection >> appends to a file", rc == 0 and b"not found" not in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "cat %s/a.txt" % cu, extra=KEY_OPTS)
+    check("redirection content is alpha/beta",
+          rc == 0 and text_lines(out) == [b"alpha", b"beta"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "head -n 1 < %s/a.txt" % cu, extra=KEY_OPTS)
+    check("input redirection + head", rc == 0 and text_lines(out) == [b"alpha"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "cp %s/a.txt %s/sub" % (cu, cu), extra=KEY_OPTS)
+    check("cp copies a file into a directory",
+          rc == 0 and b"failed" not in out and b"Copied" not in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "mv %s/sub/a.txt %s/sub/c.txt" % (cu, cu), extra=KEY_OPTS)
+    check("mv renames a file",
+          rc == 0 and b"failed" not in out and b"Moved" not in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "chmod 600 %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    check("chmod sets mode 600",
+          rc == 0 and b"failed" not in out and b"OK" not in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "stat %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    check("stat shows size=11 and mode=600",
+          rc == 0 and b"size=11" in out and b"mode=600" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "head -n 1 %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    check("head -n 1", rc == 0 and text_lines(out) == [b"alpha"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "tail -n 1 %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    check("tail -n 1", rc == 0 and text_lines(out) == [b"beta"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "wc -l %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    check("wc -l", rc == 0 and out.strip().startswith(b"2 "),
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "sort -r %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    check("sort -r", rc == 0 and text_lines(out) == [b"beta", b"alpha"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "cp %s/a.txt %s/d.txt" % (cu, cu), extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "cat %s/a.txt >> %s/d.txt" % (cu, cu), extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "sort %s/d.txt | uniq" % cu, extra=KEY_OPTS)
+    check("uniq collapses adjacent duplicates in a pipeline",
+          rc == 0 and text_lines(out) == [b"alpha", b"beta"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "base64 %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    check("base64 encodes alpha/beta",
+          rc == 0 and text_lines(out) == [b"YWxwaGEKYmV0YQo="],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "sha256sum %s/sub/c.txt" % cu, extra=KEY_OPTS)
+    expected_sha = b"e49c81e2d2f84e259d40e2fb8192f3bcd198b355184845d76d8f58807d0d78ee"
+    check("sha256sum matches host SHA-256 of alpha/beta",
+          rc == 0 and out.strip().startswith(expected_sha),
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("root", "touch %s/rootfile.txt" % cu, extra=KEY_OPTS)
+    rc, out, err = run_ssh("root", "chown 1000:1000 %s/rootfile.txt" % cu, extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "stat %s/rootfile.txt" % cu, extra=KEY_OPTS)
+    check("chown sets uid and gid (root changes root-owned file to demo)",
+          rc == 0 and b"uid=1000" in out and b"gid=1000" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "echo gamma | tee %s/t.txt" % cu, extra=KEY_OPTS)
+    check("tee in a pipeline writes stdout", rc == 0 and b"gamma" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "cat %s/t.txt" % cu, extra=KEY_OPTS)
+    check("tee wrote the file", rc == 0 and text_lines(out) == [b"gamma"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "cat %s/a.txt | sort -r > %s/sorted.txt" % (cu, cu),
+                           extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "cat %s/sorted.txt" % cu, extra=KEY_OPTS)
+    check("pipeline with output redirection",
+          rc == 0 and text_lines(out) == [b"beta", b"alpha"],
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
 
     # ---- parallel SFTP upload stress (FS locking) ----
     print("== parallel SFTP stress (4 sessions x 8 files, verify after reboot)")

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0 — userland coreutils и shell-перенаправления (2026-12-23)
+
+- Добавлены 14 нативных userland-утилит: `mkdir`, `cp`, `mv`, `stat`,
+  `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`,
+  `sha256sum`. Они собираются как отдельные freestanding ELF и пакуются в
+  initramfs (`boot/user.img`).
+- В user shell: разбор операторов `|`, `<`, `>`, `>>` (в том числе для
+  команд конвейера), поиск программ в `/tmp`, `/bin`, `/usr/bin` (`name.elf`
+  или `name`), приоритет `builtin → userland ELF → kernel console command`;
+  поэтому userland-утилиты работают в конвейерах и с перенаправлениями.
+- Общие помощники вынесены в `user/lib/util.h`; в `user/syscall.h` добавлены
+  обёртки `sys_chown` и `sys_link`.
+- `tests/ssh-smoke.sh` проверяет coreutils, `chown`, `sha256sum` против
+  эталонного хеша, `base64`, конвейеры и input/output-перенаправления.
+- Ограничения первой версии: `cp` не рекурсивный; `tail`, `sort`, `uniq`,
+  `base64` читают вход до 200 КиБ; кавычки, `2>`, `&` и `;` пока не
+  поддерживаются shell. `head` и `sha256sum` работают потоково.
+
 ## 0.3.0 — установка на диск (2026-12-23)
 
 - Добавлен загрузочный установочный образ диска (`make install-disk` /

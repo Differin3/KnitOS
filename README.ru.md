@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.3.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -40,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.3.0 (dev-disk-AHCI-PCI)
+KnitOS 0.4.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -82,7 +82,7 @@ KnitOS 0.3.0 (dev-disk-AHCI-PCI)
 - `chmod`, `chown`, `chgrp`, `su`, `useradd`, `userdel`
 - Независимые сессии оболочки
 - Редактор строки: история, автодополнение Tab, перемещение курсора
-- Пользовательские CLI-инструменты поверх SSH: `ls [-l] [-a] [path...]` (с сортировкой, скрытые файлы — только с `-a`), `grep [-i] [-n] [-v]`, `rmdir`, полноэкранный `nano` (`^O`/`^S` — сохранить, `^X` — выход), `sshkey`
+- Пользовательские CLI-инструменты поверх SSH: `ls [-l] [-a] [path...]` (с сортировкой, скрытые файлы — только с `-a`), `grep [-i] [-n] [-v]`, `rmdir`, полноэкранный `nano` (`^O`/`^S` — сохранить, `^X` — выход), `sshkey`, а также нативные coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`) и конвейеры/перенаправления shell (`|`, `<`, `>`, `>>`)
 
 </td></tr>
 </table>
@@ -190,7 +190,7 @@ BIOS-загрузочный образ диска:
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.3.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.4.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -223,6 +223,35 @@ demo > _
 ```
 
 ## Справочник команд
+
+### Userland shell и coreutils
+
+User shell поддерживает конвейеры (`|`), перенаправления `<`, `>` и `>>`
+и ищет команды в `/tmp`, `/bin` и `/usr/bin` (`name.elf` или просто `name`).
+Сначала выполняются builtins, затем userland ELF, затем команда консоли ядра
+с тем же именем; поэтому, например, `mkdir`, `cp` и `stat` используют
+описанные ниже userland-утилиты и работают в конвейерах.
+
+| Команда | Описание |
+|---------|----------|
+| `mkdir [-p] dir...` | Создать каталоги (родительские — с `-p`) |
+| `cp src dst` | Копировать файл; если `dst` — существующий каталог, получится `dst/basename(src)` |
+| `mv src dst` | Переименовать/переместить файл (fallback copy+unlink на ФС без rename) |
+| `stat file...` | Размер, режим, uid/gid, число ссылок и флаги |
+| `chmod MODE file...` | Сменить биты прав (восьмеричный режим, например `600`) |
+| `chown UID[:GID] file...` | Сменить владельца и группу (числовые ID) |
+| `head [-n N] [file...]` | Первые N строк (по умолчанию 10) |
+| `tail [-n N] [file...]` | Последние N строк (вход до 200 КиБ) |
+| `wc [-l] [-w] [-c] [file...]` | Строки, слова, байты |
+| `sort [-r] [-u] [file...]` | Лексикографическая сортировка строк; обратный порядок / уникальные |
+| `uniq [-c] [file]` | Схлопнуть соседние одинаковые строки |
+| `tee [-a] file...` | Копировать stdin в stdout и в файлы |
+| `base64 [-d] [file]` | Base64 encode/decode |
+| `sha256sum [file...]` | SHA-256 в hex (потоково) |
+
+`cp` не рекурсивный; `tail`, `sort`, `uniq` и `base64` читают вход до
+200 КиБ. Userland-бинарники — отдельные freestanding ELF, упакованные в
+`boot/user.img`.
 
 ### Система и сессии
 
@@ -340,6 +369,7 @@ tests/ci-smoke.sh --skip-build # использовать уже собранн�
 на :8080 (включая вложенные CSS/SVG/WOFF2 с корректным Content-Type),
 пользовательские инструменты (`ls -l`, `grep`, `rmdir`, `date`,
 интерактивное редактирование и сохранение в `nano` через PTY),
+userland coreutils и перенаправления/конвейеры shell,
 интерактивную сессию после 70 с простоя, целостность вывода ~20 КБ,
 сохранение ключа хоста после перезагрузки и опции `sshd.conf` (порт, баннер,
 отключение пароля/root, `MaxSessions`) (нужен OpenSSH client: `ssh`, `sftp`,

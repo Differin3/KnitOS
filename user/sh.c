@@ -2,7 +2,7 @@
 #include "lib/libk.h"
 
 #define LMAX 256
-#define AMAX 16
+#define AMAX 24
 
 static char g_line[LMAX];
 static char g_cmdline[LMAX];
@@ -29,9 +29,28 @@ static int tokenize(char* s, char** argv, int max) {
         while (*s == ' ' || *s == '\t') s++;
         if (!*s) break;
         if (*s == '|') { argv[n++] = (char*)"|"; s++; continue; }
-        argv[n++] = s;
-        while (*s && *s != ' ' && *s != '\t' && *s != '|') s++;
-        if (*s) { *s = 0; s++; }
+        if (*s == '<') { argv[n++] = (char*)"<"; s++; continue; }
+        if (*s == '>') {
+            if (s[1] == '>') { argv[n++] = (char*)">>"; s += 2; }
+            else { argv[n++] = (char*)">"; s++; }
+            continue;
+        }
+        char* start = s;
+        while (*s && *s != ' ' && *s != '\t' && *s != '|' && *s != '<' && *s != '>') s++;
+        if (*s) {
+            char op = *s;
+            char next = (op == '>' && s[1] == '>') ? '>' : 0;
+            *s = 0;
+            if (n < max) argv[n++] = start;
+            if (op == '|' && n < max) { argv[n++] = (char*)"|"; s++; }
+            else if (op == '<' && n < max) { argv[n++] = (char*)"<"; s++; }
+            else if (op == '>' && n < max) {
+                if (next) { argv[n++] = (char*)">>"; s += 2; }
+                else { argv[n++] = (char*)">"; s++; }
+            } else s++;
+        } else if (n < max) {
+            argv[n++] = start;
+        }
     }
     argv[n] = 0;
     return n;
@@ -39,19 +58,35 @@ static int tokenize(char* s, char** argv, int max) {
 
 static void get_username(int uid, char* out, int cap);
 
+static int find_external(const char* cmd, char* path, size_t cap) {
+    if (strchr(cmd, '/')) {
+        snprintf(path, cap, "%s", cmd);
+        int fd = (int)sys_open(path, O_RDONLY, 0);
+        if (fd < 0) return -1;
+        sys_close(fd);
+        return 0;
+    }
+    static const char* dirs[] = {"/tmp", "/bin", "/usr/bin", 0};
+    for (int i = 0; dirs[i]; i++) {
+        snprintf(path, cap, "%s/%s.elf", dirs[i], cmd);
+        int fd = (int)sys_open(path, O_RDONLY, 0);
+        if (fd >= 0) { sys_close(fd); return 0; }
+        snprintf(path, cap, "%s/%s", dirs[i], cmd);
+        fd = (int)sys_open(path, O_RDONLY, 0);
+        if (fd >= 0) { sys_close(fd); return 0; }
+    }
+    return -1;
+}
+
 static void run_exec(char** argv) {
-    char path[160];
-    if (strchr(argv[0], '/')) {
-        strncpy(path, argv[0], sizeof(path) - 1);
-        path[sizeof(path) - 1] = 0;
-    } else {
-        strcpy(path, "/tmp/");
-        strcat(path, argv[0]);
-        strcat(path, ".elf");
+    char path[200];
+    if (!argv || !argv[0] || find_external(argv[0], path, sizeof(path)) != 0) {
+        printf("sh: %s: not found\n", (argv && argv[0]) ? argv[0] : "?");
+        sys_exit(127);
     }
     sys_execve(path, argv, 0);
-    printf("sh: %s: not found\n", argv[0]);
-    sys_exit(127);
+    printf("sh: %s: exec failed\n", argv[0]);
+    sys_exit(126);
 }
 
 /* ---------------- sshkey: управление authorized_keys ---------------- */
@@ -417,10 +452,12 @@ static void sh_print_help(void) {
     printf("            grep [-i] [-n] [-v] <pattern> <file>...\n");
     printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
     printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server\n");
+    printf("  coreutils: mkdir cp mv stat chmod chown head tail wc sort uniq tee base64 sha256sum\n");
+    printf("  shell:    pipeline |, redirection < > >>; binaries searched in /tmp /bin /usr/bin\n");
     printf("  nano <file>   editor (^O/^S save, ^X exit, arrows, Home/End)\n");
     printf("  ftop [N]      resource monitor\n");
-    printf("  other commands (mkdir cp mv chmod find ps df ping ...) run through\n");
-    printf("  the kernel console shell with your uid. Full list:\n\n");
+    printf("  other commands (find ps df ping ...) run through the kernel console\n");
+    printf("  shell with your uid. Full list:\n\n");
     static char hbuf[4096];
     long n = sys_kcmd("help", hbuf, sizeof(hbuf));
     if (n > 0) sys_write(1, hbuf, (unsigned long)n);
@@ -491,10 +528,90 @@ static void run_builtin(char** argv, int* handled) {
     }
 }
 
+static int count_args(char** av) {
+    int n = 0;
+    while (av[n]) n++;
+    return n;
+}
+
+struct redir {
+    const char* in;
+    const char* out;
+    int append;
+};
+
+/* Remove <, >, >> path tokens from av[]. */
+static int parse_redirs(char** av, struct redir* r) {
+    int n = count_args(av);
+    int keep = 0;
+    for (int i = 0; i < n; i++) {
+        int op = 0;
+        if (!strcmp(av[i], "<")) op = 1;
+        else if (!strcmp(av[i], ">")) op = 2;
+        else if (!strcmp(av[i], ">>")) op = 3;
+        if (!op) { av[keep++] = av[i]; continue; }
+        if (i + 1 >= n) {
+            printf("sh: redirection: missing filename\n");
+            av[keep] = 0;
+            return -1;
+        }
+        const char* f = av[++i];
+        if (op == 1) r->in = f;
+        else { r->out = f; r->append = (op == 3); }
+    }
+    av[keep] = 0;
+    return 0;
+}
+
+/* Runs in a forked child: closing 0/1 makes open() return these exact fds. */
+static int apply_child_redirs(const struct redir* r) {
+    if (r->in) {
+        sys_close(0);
+        int fd = (int)sys_open(r->in, O_RDONLY, 0);
+        if (fd != 0) {
+            if (fd > 0) sys_close(fd);
+            printf("sh: cannot open %s\n", r->in);
+            return -1;
+        }
+    }
+    if (r->out) {
+        sys_close(1);
+        int flags = O_WRONLY | O_CREAT | (r->append ? O_APPEND : O_TRUNC);
+        int fd = (int)sys_open(r->out, flags, 0644);
+        if (fd != 1) {
+            if (fd > 1) sys_close(fd);
+            printf("sh: cannot open %s\n", r->out);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void build_kline(char** av, char* out, size_t cap) {
+    size_t p = 0;
+    for (int i = 0; av[i]; i++) {
+        if (i && p + 1 < cap) out[p++] = ' ';
+        for (const char* s = av[i]; *s && p + 1 < cap; s++) out[p++] = *s;
+    }
+    if (cap) out[p] = 0;
+}
+
 static void child_run(char** argv) {
     int handled = 0;
     run_builtin(argv, &handled);
     if (handled) sys_exit(0);
+    /* Userland binaries take precedence over kernel console commands, so
+       /tmp/mkdir.elf etc. can be used in pipelines and with redirection. */
+    char path[200];
+    if (argv[0] && find_external(argv[0], path, sizeof(path)) == 0) run_exec(argv);
+    static char kout[4096];
+    char kline[LMAX];
+    build_kline(argv, kline, sizeof(kline));
+    long n = sys_kcmd(kline, kout, sizeof(kout));
+    if (n >= 0) {
+        if (n > 0) sys_write(1, kout, (unsigned long)n);
+        sys_exit(0);
+    }
     run_exec(argv);
 }
 
@@ -741,6 +858,13 @@ static void run_line(char* line) {
         g_argv[pipe_at] = 0;
         char** left = g_argv;
         char** right = &g_argv[pipe_at + 1];
+        struct redir rl = {0, 0, 0};
+        struct redir rr = {0, 0, 0};
+        if (parse_redirs(left, &rl) != 0 || parse_redirs(right, &rr) != 0) return;
+        if (count_args(left) == 0 || count_args(right) == 0) {
+            printf("sh: empty command in pipeline\n");
+            return;
+        }
         int fds[2];
         if (sys_pipe(fds) < 0) { printf("sh: pipe failed\n"); return; }
         long p1 = sys_fork();
@@ -748,6 +872,7 @@ static void run_line(char* line) {
             sys_dup2(fds[1], 1);
             sys_close(fds[0]);
             sys_close(fds[1]);
+            if (apply_child_redirs(&rl) != 0) sys_exit(1);
             child_run(left);
         }
         long p2 = sys_fork();
@@ -755,6 +880,7 @@ static void run_line(char* line) {
             sys_dup2(fds[0], 0);
             sys_close(fds[0]);
             sys_close(fds[1]);
+            if (apply_child_redirs(&rr) != 0) sys_exit(1);
             child_run(right);
         }
         sys_close(fds[0]);
@@ -765,12 +891,36 @@ static void run_line(char* line) {
         return;
     }
 
+    struct redir rd = {0, 0, 0};
+    if (parse_redirs(g_argv, &rd) != 0) return;
+    if (count_args(g_argv) == 0) {
+        printf("sh: empty command\n");
+        return;
+    }
+    if (rd.in || rd.out) {
+        long pid = sys_fork();
+        if (pid == 0) {
+            if (apply_child_redirs(&rd) != 0) sys_exit(1);
+            child_run(g_argv);
+        }
+        if (pid > 0) { int st; sys_waitpid((int)pid, &st); }
+        else printf("sh: fork failed\n");
+        return;
+    }
+
     int handled = 0;
     run_builtin(g_argv, &handled);
     if (!handled) {
-        /* Try a kernel command (full line, args included), else exec.
-           sys_kcmd returns >=0 if the kernel handled it (0 = no output),
-           or <0 if unknown — then run an external /tmp/<name>.elf. */
+        /* Userland binaries first; kernel console commands are the fallback
+           for names that have no /tmp, /bin or /usr/bin executable. */
+        char path[200];
+        if (find_external(g_argv[0], path, sizeof(path)) == 0) {
+            long pid = sys_fork();
+            if (pid == 0) run_exec(g_argv);
+            if (pid > 0) { int st; sys_waitpid((int)pid, &st); }
+            else printf("sh: fork failed\n");
+            return;
+        }
         static char kout[4096];
         long n = sys_kcmd(g_cmdline, kout, sizeof(kout));
         if (n >= 0) {

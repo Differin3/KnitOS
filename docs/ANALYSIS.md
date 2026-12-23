@@ -321,3 +321,39 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   форматирует раздел 2; файл `/install-persist.txt` сохраняется после
   перезагрузки тем же образом. `ci-smoke` (raw-диск) — PASS.
 - CI: добавлен `e2fsprogs`; шаги `make release` → `install-smoke`.
+
+## Userland coreutils и shell-перенаправления (0.4.0)
+
+- 14 новых ELF в `user/`: `mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`,
+  `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`.
+  Каждый линкуется через общий паттерн Makefile с `crt0`, `libk` и
+  `user/link.ld`; размеры 7–10 КиБ, все укладываются в лимит файла RAMFS
+  (32 КиБ) и пакуются `tools/pack_user.py` в `boot/user.img`.
+- Общий `user/lib/util.h`: буферизованные read/write, разбор чисел/режимов,
+  `open` с stdin для `-`, чтение файла целиком с лимитом 200 КиБ.
+  `sha256sum` содержит потоковый SHA-256 и не ограничен размером файла;
+  `head`/`wc`/`tee` также потоковые.
+- Shell (`user/sh.c`): токенайзер выделяет операторы `|`, `<`, `>`, `>>`
+  (в том числе без пробелов); `find_external()` ищет `<cmd>.elf` и `<cmd>`
+  в `/tmp`, `/bin`, `/usr/bin`; порядок запуска — builtin, затем userland
+  ELF, затем kernel console command. Это позволяет использовать новые
+  утилиты в конвейерах, хотя одноимённые команды ядра (`mkdir`, `cp`, `mv`,
+  `stat`, `chmod`) остаются доступны как fallback для имён без ELF.
+- Перенаправления выполняются в форкнутом child'е: `close(0/1)` + `open()`
+  возвращает нужный fd, потому что `task_fd_dup2()` в ядре поддерживает
+  только socket/pipe/PTY, а не file fd. В конвейере child сначала получает
+  pipe dup2, затем применяет перенаправления (они перекрывают pipe).
+- Ограничения: нет кавычек, `2>`, `&`, `;`; `cp` не рекурсивный;
+  `tail`/`sort`/`uniq`/`base64` ограничены 200 КиБ входа; `chown`
+  принимает числовые uid/gid.
+- `tests/ssh-smoke.sh`: новая секция проверяет создание/копирование/
+  перемещение/stat/chmod/chown, `head`/`tail`/`wc`/`sort`/`uniq`/`tee`,
+  base64, SHA-256 (хеш сверяется с host), pipeline + redirection и
+  input redirection. Проверки также убеждаются, что сработали именно
+  userland-утилиты, а не одноимённые kernel-команды.
+- Проверено на финальной сборке 0.4.0: `make -j` — PASS; `ssh-smoke
+  --skip-build` — PASS (включая все 20 новых проверок coreutils/redirection);
+  `ci-smoke` при 128 и 512 МиБ — PASS; `make release` — PASS
+  (`dist/knitos-0.4.0-x86.iso` SHA-256
+  `1d237a7587857e73bcf18d6955fc2bb21a22f8c0b0b1917a9b8617e445bcaba0`);
+  `install-smoke --skip-build` — PASS.

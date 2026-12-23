@@ -241,6 +241,13 @@ static inline long sys_rename(const char* oldpath, const char* newpath) {
 static inline long sys_chmod(const char* path, unsigned int mode) {
     return syscall3(SYS_CHMOD, (uint32_t)(unsigned long)path, (uint32_t)mode);
 }
+static inline long sys_chown(const char* path, unsigned int uid, unsigned int gid) {
+    return syscall4(SYS_CHOWN, (uint32_t)(unsigned long)path, (uint32_t)uid, (uint32_t)gid);
+}
+static inline long sys_link(const char* oldpath, const char* newpath) {
+    return syscall3(SYS_LINK, (uint32_t)(unsigned long)oldpath,
+                    (uint32_t)(unsigned long)newpath);
+}
 static inline long sys_fsync(long fd) { return syscall2(SYS_FSYNC, (uint32_t)fd); }
 
 /* ---- процессы ---- */

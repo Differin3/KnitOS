@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.3.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.4.0-informational.svg)](#)
 
 **English · [Русский](README.ru.md)**
 
@@ -40,7 +40,7 @@ KnitOS is a monolithic **32-bit x86** kernel that boots via **GRUB Multiboot2** 
 It targets both **VGA text mode** and **framebuffer** consoles, runs in QEMU, and can be exercised over a **serial console** (`COM1`) — which makes it easy to script and test.
 
 ```
-KnitOS 0.3.0 (dev-disk-AHCI-PCI)
+KnitOS 0.4.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Features
@@ -82,7 +82,7 @@ KnitOS 0.3.0 (dev-disk-AHCI-PCI)
 - `chmod`, `chown`, `chgrp`, `su`, `useradd`, `userdel`
 - Independent shell **sessions**
 - Line editor: history, Tab-completion, cursor movement
-- User-space CLI tools over SSH: `ls [-l] [-a] [path...]` (sorted, hidden files only with `-a`), `grep [-i] [-n] [-v]`, `rmdir`, full-screen `nano` editor (`^O`/`^S` save, `^X` exit), `sshkey`
+- User-space CLI tools over SSH: `ls [-l] [-a] [path...]` (sorted, hidden files only with `-a`), `grep [-i] [-n] [-v]`, `rmdir`, full-screen `nano` editor (`^O`/`^S` save, `^X` exit), `sshkey`, plus native coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`) and shell pipelines/redirection (`|`, `<`, `>`, `>>`)
 
 </td></tr>
 </table>
@@ -191,7 +191,7 @@ image directly (no ISO):
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.3.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.4.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -224,6 +224,35 @@ demo > _
 ```
 
 ## Shell reference
+
+### Userland shell & coreutils
+
+The user shell runs pipelines (`|`), supports `<`, `>` and `>>` redirection,
+and looks up commands in `/tmp`, `/bin` and `/usr/bin` (`name.elf` or plain
+`name`). Builtins run first, then a userland ELF, then the kernel console
+command with the same name; for example `mkdir`, `cp` and `stat` therefore use
+the userland utilities below and work in pipelines.
+
+| Command | Description |
+|---------|-------------|
+| `mkdir [-p] dir...` | Create directories (parents with `-p`) |
+| `cp src dst` | Copy a file; an existing directory destination gets `dst/basename(src)` |
+| `mv src dst` | Rename/move a file (copy+unlink fallback on filesystems without rename) |
+| `stat file...` | Size, mode, uid/gid, hard-link count and flags |
+| `chmod MODE file...` | Change permission bits (octal, e.g. `600`) |
+| `chown UID[:GID] file...` | Change owner and group (numeric IDs) |
+| `head [-n N] [file...]` | First N lines (default 10) |
+| `tail [-n N] [file...]` | Last N lines (inputs up to 200 KiB) |
+| `wc [-l] [-w] [-c] [file...]` | Lines, words, bytes |
+| `sort [-r] [-u] [file...]` | Sort lines lexicographically; reverse / unique |
+| `uniq [-c] [file]` | Collapse adjacent duplicate lines |
+| `tee [-a] file...` | Copy stdin to stdout and to files |
+| `base64 [-d] [file]` | Base64 encode/decode |
+| `sha256sum [file...]` | SHA-256 in hex (streaming) |
+
+`cp` is non-recursive; `tail`, `sort`, `uniq` and `base64` read at most
+200 KiB. Userland binaries are separate freestanding ELFs packed into
+`boot/user.img`.
 
 ### System & sessions
 
@@ -339,7 +368,8 @@ rejected passwords/keys, the auth-attempt limit, parallel sessions, 64 KiB
 `sftp`/`scp` transfers and remote file operations, publishing `/www` as `demo`
 and fetching it from the boot `httpd` on :8080 (including nested CSS, SVG and
 WOFF2 assets with correct Content-Type), user-shell tools (`ls -l`,
-`grep`, `rmdir`, `date`, interactive `nano` edit/save through a PTY), an
+`grep`, `rmdir`, `date`, interactive `nano` edit/save through a PTY),
+userland coreutils and shell redirection/pipelines, an
 interactive session idling for 70 s, loss-free 20 KB output, host-key
 persistence across a reboot, and `sshd.conf` options (port, banner,
 password/root toggles, `MaxSessions`)
