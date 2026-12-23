@@ -130,6 +130,12 @@ build.bat
 
 User programs (`user/*.elf`) are packed by `tools/pack_user.py` into an initramfs module (`iso/boot/user.img`). GRUB loads it with `module2`, and the kernel extracts it to `/tmp` at boot; the kernel image itself no longer contains user ELFs.
 
+```bash
+make release    # build + dist/knitos-<version>-{x86.iso,kernel.bin,user.img} + SHA256SUMS
+```
+
+CI runs `ci-smoke` at 128 MB and 512 MB (override with `MEM_MB=...`) and `ssh-smoke` at 256 MB.
+
 ## Run in QEMU
 
 ```bash

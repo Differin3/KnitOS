@@ -109,13 +109,24 @@ KERNEL_OBJ = boot/boot.o boot/interrupts.o boot/trampoline_blob.o kernel/sched/s
 KERNEL_BIN = iso/boot/kernel.bin
 USER_IMG = iso/boot/user.img
 ISO = myos.iso
+VERSION := $(shell sed -n 's/^#define KERNEL_VERSION "\(.*\)"/\1/p' kernel/kernel.h)
+RELEASE_DIR = dist
 
 all: $(ISO)
 
 check: all
 	@test -s $(KERNEL_BIN) || { echo "missing $(KERNEL_BIN)"; exit 1; }
+	@test -s $(USER_IMG) || { echo "missing $(USER_IMG)"; exit 1; }
 	@test -s $(ISO) || { echo "missing $(ISO)"; exit 1; }
-	@echo "check OK: $(ISO) ($$(stat -c%s $(ISO)) bytes)"
+	@echo "check OK: $(ISO) ($$(stat -c%s $(ISO)) bytes), user.img ($$(stat -c%s $(USER_IMG)) bytes)"
+
+release: all check
+	@mkdir -p $(RELEASE_DIR)
+	@cp $(ISO) $(RELEASE_DIR)/knitos-$(VERSION)-x86.iso
+	@cp $(KERNEL_BIN) $(RELEASE_DIR)/knitos-$(VERSION)-kernel.bin
+	@cp $(USER_IMG) $(RELEASE_DIR)/knitos-$(VERSION)-user.img
+	@cd $(RELEASE_DIR) && sha256sum knitos-$(VERSION)-* > SHA256SUMS
+	@echo "release OK: KnitOS $(VERSION) in $(RELEASE_DIR)/"
 
 $(ISO): $(KERNEL_BIN) $(USER_IMG)
 	grub-mkrescue -o $(ISO) iso/
@@ -462,7 +473,7 @@ kernel/drivers/network/http_gzip.o: $(HTTP_GZIP_SRC) kernel/drivers/network/http
 clean:
 	rm -f $(KERNEL_OBJ) $(KERNEL_BIN) $(USER_IMG) $(ISO) user/*.o user/*.elf user/lib/*.o boot/trampoline.bin
 
-.PHONY: all check clean
+.PHONY: all check clean release
 
 kernel/crypto/crypto_selftest.o: kernel/crypto/crypto_selftest.cpp kernel/crypto/sha256.h kernel/crypto/chacha20poly1305.h kernel/crypto/x25519.h kernel/crypto/ed25519.h
 	$(CC) $(CFLAGS) -c -o kernel/crypto/crypto_selftest.o kernel/crypto/crypto_selftest.cpp

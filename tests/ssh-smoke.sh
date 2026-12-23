@@ -6,6 +6,7 @@
 #   * password auth (demo/demo), wrong password, empty root password rejected,
 #   * legacy FNV-1a shadow entry is accepted once and rehashed to PBKDF2,
 #   * publickey auth (ssh-ed25519) for demo and root, foreign key rejected,
+#   * 8 rapid sequential SSH exec sessions (handshake/fork churn without hangs),
 #   * `sshkey add|list|remove` management and its root-only rule,
 #   * SFTP subsystem: sftp put/get/ls/mkdir/rename/rm/rmdir and scp
 #     upload/download of a 64 KiB file (OpenSSH SFTP mode),
@@ -432,6 +433,15 @@ def main():
         "-o", "PasswordAuthentication=no", "-o", "BatchMode=yes"])
     check("unauthorized key rejected", rc != 0, "rc=%d" % rc)
 
+    # ---- rapid reconnect stress (no stuck banners/forks) ----
+    print("== rapid SSH reconnect stress (8 sequential sessions)")
+    rapid_fail = []
+    for i in range(8):
+        rc, out, err = run_ssh("demo", "id", extra=KEY_OPTS, timeout=30)
+        if rc != 0 or b"uid=1000(demo)" not in out:
+            rapid_fail.append((i, rc, out[-80:], err[-80:]))
+    check("8 rapid SSH sessions succeed", not rapid_fail, repr(rapid_fail))
+
     # ---- sshkey builtin ----
     print("== sshkey add/list/remove")
     rc, out, err = run_ssh("root", "sshkey add demo " + pub2_b64, extra=KEY_OPTS)
@@ -671,9 +681,11 @@ def main():
 
     # ---- parallel SFTP upload stress (FS locking) ----
     print("== parallel SFTP stress (4 sessions x 8 files, verify after reboot)")
+    time.sleep(2.5)   # allow sshd workers from previous session tests to exit
     rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
                               b"mkdir /home/demo/fsstress\n", timeout=60)
     check("fsstress: create remote dir", rc == 0, "rc=%d err=%r" % (rc, err[-200:]))
+    time.sleep(2.0)   # let the mkdir session's sshd worker exit (MaxSessions=4)
     stress_procs = []
     for w in range(4):
         cmds = []

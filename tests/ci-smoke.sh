@@ -49,7 +49,7 @@ root, img, logdir, qemu_bin = sys.argv[1:5]
 cmd = [
     qemu_bin,
     "-cdrom", os.path.join(root, "myos.iso"),
-    "-m", "128",
+    "-m", os.environ.get("MEM_MB", "128"),
     "-display", "none",
     "-monitor", "none",
     "-serial", "stdio",           # kernel COM1 <-> our stdin/stdout

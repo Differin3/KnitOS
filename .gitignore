@@ -10,3 +10,4 @@ user/*.elf
 # QEMU serial logs (host) and CI scratch disk image
 logs/*.log
 logs/*.img
+dist/

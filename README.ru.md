@@ -130,6 +130,12 @@ build.bat
 
 User-программы (`user/*.elf`) упаковываются `tools/pack_user.py` в initramfs-модуль `iso/boot/user.img`. GRUB загружает его через `module2`, а ядро при загрузке распаковывает в `/tmp`; сами ELF больше не входят в образ ядра.
 
+```bash
+make release    # сборка + dist/knitos-<version>-{x86.iso,kernel.bin,user.img} + SHA256SUMS
+```
+
+CI прогоняет `ci-smoke` на 128 и 512 МБ (`MEM_MB=...`) и `ssh-smoke` на 256 МБ.
+
 ## Запуск в QEMU
 
 ```bash

@@ -23,6 +23,7 @@ jobs:
             nasm \
             gcc-multilib g++-multilib \
             binutils \
+            python3 \
             grub-pc-bin grub-common \
             xorriso mtools \
             qemu-system-x86 \
@@ -32,6 +33,7 @@ jobs:
         run: |
           nasm -v
           gcc --version | head -1
+          python3 --version
           grub-mkrescue --version
           xorriso --version | head -1
 
@@ -49,11 +51,17 @@ jobs:
             && echo "Multiboot2 header: OK" \
             || echo "::warning::kernel.bin is not a Multiboot2 image"
 
-      - name: Boot smoke test (QEMU, serial console)
+      - name: Boot smoke test (QEMU, 128 MB)
         run: bash tests/ci-smoke.sh --skip-build
 
-      - name: SSH smoke test (QEMU, OpenSSH client)
+      - name: Boot smoke test (QEMU, 512 MB)
+        run: MEM_MB=512 bash tests/ci-smoke.sh --skip-build
+
+      - name: SSH smoke test (QEMU, 256 MB, OpenSSH client)
         run: bash tests/ssh-smoke.sh --skip-build
+
+      - name: Build release artifacts
+        run: make release
 
       - name: Upload serial logs
         if: always()
@@ -71,5 +79,13 @@ jobs:
         with:
           name: myos-iso
           path: myos.iso
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: knitos-release
+          path: dist/
           if-no-files-found: error
           retention-days: 14
