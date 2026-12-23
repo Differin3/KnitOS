@@ -46,6 +46,9 @@ int paging_pde_present(uint32_t cr3, uint32_t pde_index);
    и пул fork-кадров. Вызывать до paging_init(). */
 void paging_set_memory_limit(uint32_t total_bytes);
 
+/* Общий объём RAM, принятый в paging_set_memory_limit() (выровненный). */
+uint32_t paging_memory_bytes(void);
+
 /* Статистика памяти для мониторинга ресурсов (любой указатель может быть NULL). */
 void paging_get_stats(uint32_t* asdir_used, uint32_t* asdir_max,
                       uint32_t* frames_used, uint32_t* frames_total,

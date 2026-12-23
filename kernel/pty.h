@@ -21,6 +21,7 @@ int pty_master_read_nb(int idx, void* buf, uint32_t n);     /* вывод slave 
 
 /* Сторона slave (программа: stdin/stdout). */
 int pty_slave_read(int idx, void* buf, uint32_t n);         /* канонический ввод */
+int pty_slave_read_nb(int idx, void* buf, uint32_t n);      /* только готовые байты */
 int pty_slave_write(int idx, const void* buf, uint32_t n);  /* вывод -> мастер */
 
 /* Забрать отложенный Ctrl+C (1 = был, 0 = нет). */

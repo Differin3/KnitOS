@@ -17,6 +17,8 @@
 #     multiple paths, grep, rmdir, date, help/? (shell builtins + full kernel
 #     help), and nano editing a file over an interactive PTY
 #     (X, Ctrl+O, Ctrl+X, then sftp get),
+#   * ftop renders two timer-driven frames without input and shows heap/ram
+#     plus a correctly formatted 64.0M disk,
 #   * the auth attempt limit,
 #   * parallel sessions (two interactive + one exec at once),
 #   * an interactive session survives > 60 s of idling,
@@ -625,6 +627,16 @@ def main():
     check("nano edit persisted", rc == 0 and data_ok,
           "rc=%d data_ok=%s err=%r" % (rc, data_ok, err[-200:]))
     time.sleep(1.0)
+
+    # ---- ftop resource monitor ----
+    print("== ftop resource monitor")
+    rc, out, err = run_ssh("demo", "ftop 2", extra=KEY_OPTS, timeout=25)
+    check("ftop 2 renders two live frames and exits",
+          rc == 0 and out.count(b"ftop - KnitOS resource monitor") >= 2,
+          "rc=%d frames=%d err=%r" % (rc, out.count(b"ftop - KnitOS resource monitor"), err[-200:]))
+    check("ftop shows heap/ram and formats 64 MiB as 64.0M",
+          b"heap  " in out and b"ram total " in out and b"64.0M" in out,
+          "out=%r" % out[-300:])
 
     # ---- auth attempt limit ----
     print("== auth attempt limit (6 failures -> disconnect)")

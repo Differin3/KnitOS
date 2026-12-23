@@ -70,6 +70,7 @@ typedef long ssize_t;
 #define SYS_REAP        56
 #define SYS_CHILD_COUNT 57
 #define SYS_RENAME      58
+#define SYS_READ_NB     59
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -96,6 +97,7 @@ struct sysinfo_s {
     uint32_t cpu_ticks;
     uint32_t idle_ticks;
     uint32_t ncpu;
+    uint32_t ram_total_bytes;
 };
 
 #define TASKINFO_NAME_MAX 16
@@ -200,6 +202,9 @@ static inline long syscall1(uint32_t num) {
 /* ---- файлы ---- */
 static inline long sys_read(long fd, void* buf, unsigned long n) {
     return syscall4(SYS_READ, (uint32_t)fd, (uint32_t)(unsigned long)buf, (uint32_t)n);
+}
+static inline long sys_read_nb(long fd, void* buf, unsigned long n) {
+    return syscall4(SYS_READ_NB, (uint32_t)fd, (uint32_t)(unsigned long)buf, (uint32_t)n);
 }
 static inline long sys_write(long fd, const void* buf, unsigned long n) {
     return syscall4(SYS_WRITE, (uint32_t)fd, (uint32_t)(unsigned long)buf, (uint32_t)n);

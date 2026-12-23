@@ -249,6 +249,10 @@ static uint32_t g_fork_frame_count = (0x08000000u - FORK_FRAME_BASE) / FORK_FRAM
 static uint8_t g_fork_frames[FORK_FRAME_SLOTS];
 static uint32_t g_fork_frame_next = 0;
 
+uint32_t paging_memory_bytes(void) {
+    return g_identity_bytes;
+}
+
 void paging_set_memory_limit(uint32_t total_bytes) {
     if (total_bytes < (uint32_t)IDENTITY_MB * 1024u * 1024u)
         total_bytes = (uint32_t)IDENTITY_MB * 1024u * 1024u;

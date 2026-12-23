@@ -67,6 +67,7 @@
 #define SYS_REAP        56   /* неблокирующий waitpid: pid ребёнка или 0 */
 #define SYS_CHILD_COUNT 57   /* число живых (не-zombie) детей задачи */
 #define SYS_RENAME      58   /* rename(oldpath, newpath) */
+#define SYS_READ_NB     59   /* неблокирующий read (PTY slave / консоль) */
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -93,6 +94,7 @@ struct sysinfo_s {
     uint32_t cpu_ticks;      /* всего тиков планировщика */
     uint32_t idle_ticks;     /* из них idle */
     uint32_t ncpu;           /* число активных CPU */
+    uint32_t ram_total_bytes;/* общий объём RAM (выровненный) */
 };
 
 #define TASKINFO_NAME_MAX 16

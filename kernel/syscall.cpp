@@ -219,6 +219,39 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             }
         }
 
+        case SYS_READ_NB: {
+            int fd = (int)args->arg1;
+            char* ubuf = (char*)args->arg2;
+            size_t ulen = (size_t)args->arg3;
+            if (ulen > SYS_BUF_CAP) return -1;
+            if (ulen == 0) return 0;
+            uint8_t ty = 0;
+            int handle = -1;
+            if (fd >= 0 && fd < TASK_FD_MAX && task_fd_get(fd, &ty, &handle) == 0 &&
+                ty == TASK_FD_PTY_S) {
+                char kb[512];
+                uint32_t n = ulen < sizeof(kb) ? (uint32_t)ulen : (uint32_t)sizeof(kb);
+                int r = pty_slave_read_nb(handle, kb, n);
+                if (r > 0 && user_copy_out(ubuf, kb, (uint32_t)r, caller_cs, usermax) != 0)
+                    return -1;
+                return r;
+            }
+            if (fd >= 0 && fd <= 2) {
+                char kb[128];
+                uint32_t n = ulen < sizeof(kb) ? (uint32_t)ulen : (uint32_t)sizeof(kb);
+                uint32_t i = 0;
+                for (; i < n; i++) {
+                    char c = keyboard_getchar();
+                    if (c == 0) c = serial_poll_char();
+                    if (c == 0) break;
+                    kb[i] = c;
+                }
+                if (i && user_copy_out(ubuf, kb, (uint32_t)i, caller_cs, usermax) != 0) return -1;
+                return (int)i;
+            }
+            return 0;
+        }
+
         case SYS_WRITE: {
             int fd = (int)args->arg1;
             const void* ubuf = (const void*)args->arg2;
@@ -794,6 +827,7 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             info.cpu_ticks = timer_jiffies();
             sched_foreach(sysinfo_idle_cb, &info.idle_ticks);
             info.ncpu = acpi_cpu_count();
+            info.ram_total_bytes = paging_memory_bytes();
             if (user_copy_out(out, &info, sizeof(info), caller_cs, usermax) != 0) return -1;
             return 0;
         }

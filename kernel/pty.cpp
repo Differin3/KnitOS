@@ -185,6 +185,15 @@ int pty_slave_read(int idx, void* buf, uint32_t n) {
     return (int)i;
 }
 
+int pty_slave_read_nb(int idx, void* buf, uint32_t n) {
+    if (idx < 0 || idx >= KPTY_MAX || !g_ptys[idx].used) return -1;
+    struct kpty* p = &g_ptys[idx];
+    uint8_t* out = (uint8_t*)buf;
+    uint32_t i = 0;
+    while (i < n && ring_pop(p->in_buf, &p->in_tail, &p->in_count, &out[i])) i++;
+    return (int)i;
+}
+
 int pty_slave_write(int idx, const void* buf, uint32_t n) {
     if (idx < 0 || idx >= KPTY_MAX || !g_ptys[idx].used) return -1;
     struct kpty* p = &g_ptys[idx];
