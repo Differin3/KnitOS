@@ -1,12 +1,21 @@
 // M4: minimal user-space shell (fork/exec/wait/pipe over the syscall ABI).
 #include "lib/libk.h"
 
-#define LMAX 256
-#define AMAX 24
+#define LMAX 512
+#define AMAX 40
+#define VARS_MAX 24
+#define VNAME_MAX 24
+#define VVAL_MAX 128
+#define EXPAND_MAX 2048
 
 static char g_line[LMAX];
-static char g_cmdline[LMAX];
 static char* g_argv[AMAX + 1];
+static char* g_raw[AMAX + 1];
+static char g_expand[EXPAND_MAX];
+static char g_var_name[VARS_MAX][VNAME_MAX];
+static char g_var_val[VARS_MAX][VVAL_MAX];
+static int g_var_count = 0;
+static int g_status = 0;
 
 static int read_line(char* buf, int cap) {
     int n = 0;
@@ -23,37 +32,192 @@ static int read_line(char* buf, int cap) {
     return n;
 }
 
-static int tokenize(char* s, char** argv, int max) {
-    int n = 0;
-    while (*s && n < max) {
-        while (*s == ' ' || *s == '\t') s++;
-        if (!*s) break;
-        if (*s == '|') { argv[n++] = (char*)"|"; s++; continue; }
-        if (*s == '<') { argv[n++] = (char*)"<"; s++; continue; }
-        if (*s == '>') {
-            if (s[1] == '>') { argv[n++] = (char*)">>"; s += 2; }
-            else { argv[n++] = (char*)">"; s++; }
-            continue;
-        }
-        char* start = s;
-        while (*s && *s != ' ' && *s != '\t' && *s != '|' && *s != '<' && *s != '>') s++;
-        if (*s) {
-            char op = *s;
-            char next = (op == '>' && s[1] == '>') ? '>' : 0;
-            *s = 0;
-            if (n < max) argv[n++] = start;
-            if (op == '|' && n < max) { argv[n++] = (char*)"|"; s++; }
-            else if (op == '<' && n < max) { argv[n++] = (char*)"<"; s++; }
-            else if (op == '>' && n < max) {
-                if (next) { argv[n++] = (char*)">>"; s += 2; }
-                else { argv[n++] = (char*)">"; s++; }
-            } else s++;
-        } else if (n < max) {
-            argv[n++] = start;
+static int sh_locale_ru(void);
+static const char* tr(const char* en, const char* ru) {
+    return sh_locale_ru() ? ru : en;
+}
+
+static char* var_get(const char* name) {
+    for (int i = 0; i < g_var_count; i++)
+        if (!strcmp(g_var_name[i], name)) return g_var_val[i];
+    return 0;
+}
+static void var_set(const char* name, const char* val) {
+    if (!name || !*name) return;
+    for (int i = 0; i < g_var_count; i++) {
+        if (!strcmp(g_var_name[i], name)) {
+            strncpy(g_var_val[i], val, VVAL_MAX - 1);
+            g_var_val[i][VVAL_MAX - 1] = 0;
+            return;
         }
     }
-    argv[n] = 0;
+    if (g_var_count >= VARS_MAX) return;
+    strncpy(g_var_name[g_var_count], name, VNAME_MAX - 1);
+    g_var_name[g_var_count][VNAME_MAX - 1] = 0;
+    strncpy(g_var_val[g_var_count], val, VVAL_MAX - 1);
+    g_var_val[g_var_count][VVAL_MAX - 1] = 0;
+    g_var_count++;
+}
+
+static int is_name_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+static int is_name_char(char c) {
+    return is_name_start(c) || (c >= '0' && c <= '9');
+}
+
+/* Разбивает строку на "сырые" слова и операторы, сохраняя кавычки и $.
+   Операторы: ; && || | < > >>. Комментарий # в начале слова. */
+static int tokenize_raw(char* s, char** out, int max) {
+    int n = 0;
+    while (*s) {
+        while (*s == ' ' || *s == '\t' || *s == '\r') s++;
+        if (!*s) break;
+        if (*s == '#') break;
+        if (*s == ';') { if (n < max) out[n++] = (char*)";"; s++; continue; }
+        if (*s == '&' && s[1] == '&') {
+            if (n < max) out[n++] = (char*)"&&";
+            s += 2; continue;
+        }
+        if (*s == '|') {
+            if (s[1] == '|') { if (n < max) out[n++] = (char*)"||"; s += 2; }
+            else { if (n < max) out[n++] = (char*)"|"; s++; }
+            continue;
+        }
+        if (*s == '<') { if (n < max) out[n++] = (char*)"<"; s++; continue; }
+        if (*s == '>') {
+            if (s[1] == '>') { if (n < max) out[n++] = (char*)">>"; s += 2; }
+            else { if (n < max) out[n++] = (char*)">"; s++; }
+            continue;
+        }
+        if (n >= max) break;
+        char* start = s;
+        while (*s) {
+            if (*s == ' ' || *s == '\t' || *s == '\r') break;
+            if (*s == '\\' && s[1]) { s += 2; continue; }
+            if (*s == '\'' || *s == '"') {
+                char q = *s++;
+                while (*s && *s != q) {
+                    if (q == '"' && *s == '\\' && s[1]) s += 2;
+                    else s++;
+                }
+                if (*s == q) s++;
+                continue;
+            }
+            if (*s == ';' || *s == '|' || *s == '<' || *s == '>' ||
+                (*s == '&' && s[1] == '&')) break;
+            s++;
+        }
+        out[n++] = start;
+        if (*s) {
+            char op = *s;
+            int two = (op == '&' || op == '|' || op == '>') && s[1] == op;
+            *s = 0;
+            s++;
+            if (two) {
+                if (n < max) {
+                    if (op == '&') out[n++] = (char*)"&&";
+                    else if (op == '|') out[n++] = (char*)"||";
+                    else out[n++] = (char*)">>";
+                }
+                s++;
+            } else if (n < max) {
+                if (op == ';') out[n++] = (char*)";";
+                else if (op == '|') out[n++] = (char*)"|";
+                else if (op == '<') out[n++] = (char*)"<";
+                else if (op == '>') out[n++] = (char*)">";
+            }
+        }
+    }
+    if (n < max) out[n] = 0;
+    else out[max - 1] = 0;
     return n;
+}
+
+static void app_str(char* d, int* p, int cap, const char* s) {
+    while (s && *s && *p < cap - 1) d[(*p)++] = *s++;
+}
+
+static int expand_word(const char* s, char* d, int cap, int* has_glob) {
+    int p = 0;
+    int single = 0, dbl = 0;
+    *has_glob = 0;
+    while (*s) {
+        char c = *s++;
+        if (single) {
+            if (c == '\'') single = 0;
+            else if (p < cap - 1) d[p++] = c;
+            continue;
+        }
+        if (c == '\'') { single = 1; continue; }
+        if (dbl && c == '"') { dbl = 0; continue; }
+        if (!dbl && c == '"') { dbl = 1; continue; }
+        if (c == '\\' && *s) {
+            char n = *s++;
+            if (p < cap - 1) d[p++] = n;
+            continue;
+        }
+        if (c == '$') {
+            if (*s == '?') {
+                char tmp[16];
+                s++;
+                snprintf(tmp, sizeof(tmp), "%d", g_status);
+                app_str(d, &p, cap, tmp);
+                continue;
+            }
+            if (*s == '{') {
+                const char* q = s + 1;
+                while (*q && *q != '}') q++;
+                if (*q == '}') {
+                    char name[VNAME_MAX];
+                    int len = (int)(q - (s + 1));
+                    if (len >= VNAME_MAX) len = VNAME_MAX - 1;
+                    for (int i = 0; i < len; i++) name[i] = s[1 + i];
+                    name[len] = 0;
+                    const char* v = var_get(name);
+                    if (v) app_str(d, &p, cap, v);
+                    s = q + 1;
+                    continue;
+                }
+            }
+            if (is_name_start(*s)) {
+                const char* q = s;
+                while (is_name_char(*q)) q++;
+                char name[VNAME_MAX];
+                int len = (int)(q - s);
+                if (len >= VNAME_MAX) len = VNAME_MAX - 1;
+                for (int i = 0; i < len; i++) name[i] = s[i];
+                name[len] = 0;
+                const char* v = var_get(name);
+                if (v) {
+                    app_str(d, &p, cap, v);
+                    for (const char* t = v; *t; t++)
+                        if (*t == '*' || *t == '?') *has_glob = 1;
+                }
+                s = q;
+                continue;
+            }
+            if (p < cap - 1) d[p++] = '$';
+            continue;
+        }
+        if (c == '*' || c == '?') *has_glob = 1;
+        if (p < cap - 1) d[p++] = c;
+    }
+    if (p >= cap) p = cap - 1;
+    d[p] = 0;
+    return p;
+}
+
+static int split_assignment(const char* tok, char* name, int ncap, const char** val) {
+    const char* eq = strchr(tok, '=');
+    if (!eq || eq == tok || !is_name_start(tok[0])) return 0;
+    for (const char* p = tok + 1; p < eq; p++) if (!is_name_char(*p)) return 0;
+    int len = (int)(eq - tok);
+    if (len >= ncap) return 0;
+    for (int i = 0; i < len; i++) name[i] = tok[i];
+    name[len] = 0;
+    *val = eq + 1;
+    return 1;
 }
 
 static void get_username(int uid, char* out, int cap);
@@ -449,12 +613,19 @@ static void sh_grep(char** argv) {
 /* Runtime language choice: /etc/locale contains "en" or "ru". It is read on
    each help request so `lang ru` applies to already running shells too. */
 static int sh_locale_ru(void) {
+    const char* lv = var_get("LANG");
+    if (lv && lv[0]) {
+        if ((lv[0] == 'e' || lv[0] == 'E') && (lv[1] == 'n' || lv[1] == 'N'))
+            return 0;
+        if ((lv[0] == 'r' || lv[0] == 'R') && (lv[1] == 'u' || lv[1] == 'U'))
+            return 1;
+    }
     char b[8];
     int fd = (int)sys_open("/etc/locale", O_RDONLY, 0);
-    if (fd < 0) return 0;
+    if (fd < 0) return 1;  /* no choice yet: Russian is the default help language */
     long n = sys_read(fd, b, sizeof(b) - 1);
     sys_close(fd);
-    return n >= 2 && b[0] == 'r' && b[1] == 'u';
+    return !(n >= 2 && b[0] == 'e' && b[1] == 'n');
 }
 
 static void sh_print_help(void) {
@@ -463,11 +634,13 @@ static void sh_print_help(void) {
         printf("Оболочка пользователя KnitOS\n");
         printf("  builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir\n");
         printf("            grep [-i] [-n] [-v] <pattern> <file>...\n");
-        printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
+        printf("            echo id whoami exit help [?] test [ true false sleep sshkey\n");
         printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server lang\n");
         printf("  coreutils: mkdir cp mv stat chmod chown head tail wc sort uniq tee base64 sha256sum\n");
         printf("  tools:    find ln readlink cut tr xxd seq basename dirname tar gzip gunzip zcat zip unzip\n");
         printf("  shell:    конвейер |, перенаправление < > >>; поиск ELF в /tmp /bin /usr/bin\n");
+        printf("  scripts:  NAME=value, $NAME, ${NAME}, $?; '...' \"...\" \\; # комментарий;\n");
+        printf("            ; && || и glob *.txt; sh script запускает файл; LANG=en|ru для сообщений\n");
         printf("  nano <file>   редактор (^O/^S сохранить, ^X выход, стрелки, Home/End)\n");
         printf("  ftop [N]      монитор ресурсов\n");
         printf("  остальные команды (find ps df ping ...) выполняет консоль ядра\n");
@@ -476,52 +649,116 @@ static void sh_print_help(void) {
         printf("KnitOS user shell\n");
         printf("  builtins: cd pwd ls [-l] [-a] [path...] cat touch rm rmdir\n");
         printf("            grep [-i] [-n] [-v] <pattern> <file>...\n");
-        printf("            echo id whoami exit help [?] sshkey (root: add|list|remove)\n");
+        printf("            echo id whoami exit help [?] test [ true false sleep sshkey\n");
         printf("  apps:     hello demo3 argtest ptytest launcher httpd sh ksshd sshd ftop nano sftp-server lang\n");
         printf("  coreutils: mkdir cp mv stat chmod chown head tail wc sort uniq tee base64 sha256sum\n");
         printf("  tools:    find ln readlink cut tr xxd seq basename dirname tar gzip gunzip zcat zip unzip\n");
         printf("  shell:    pipeline |, redirection < > >>; binaries searched in /tmp /bin /usr/bin\n");
+        printf("  scripts:  NAME=value, $NAME, ${NAME}, $?; '...' \"...\" \\; # comment;\n");
+        printf("            ; && || and glob *.txt; sh script runs a file; LANG=en|ru for messages\n");
         printf("  nano <file>   editor (^O/^S save, ^X exit, arrows, Home/End)\n");
         printf("  ftop [N]      resource monitor\n");
         printf("  other commands (find ps df ping ...) run through the kernel console\n");
         printf("  shell with your uid. Full list:\n\n");
     }
-    static char hbuf[4096];
-    long n = sys_kcmd("help", hbuf, sizeof(hbuf));
+    static char hbuf[8192];
+    long n = sys_kcmd(ru ? "help ru" : "help en", hbuf, sizeof(hbuf));
     if (n > 0) sys_write(1, hbuf, (unsigned long)n);
     else printf(ru ? "  (справка ядра недоступна)\n" : "  (kernel help unavailable)\n");
 }
 
-static void run_builtin(char** argv, int* handled) {
+static int sh_test(int argc, char** argv) {
+    int i = 1, end = argc;
+    if (!strcmp(argv[0], "[")) {
+        if (argc < 2 || strcmp(argv[argc - 1], "]")) return 2;
+        end = argc - 1;
+    }
+    if (i >= end) return 1;
+    int neg = 0;
+    if (!strcmp(argv[i], "!") && i + 1 < end) { neg = 1; i++; }
+    int res = 0;
+    if (end - i == 1) {
+        res = argv[i][0] != 0;
+    } else if (end - i == 2) {
+        const char* op = argv[i];
+        const char* val = argv[i + 1];
+        if (!strcmp(op, "-z")) res = val[0] == 0;
+        else if (!strcmp(op, "-n")) res = val[0] != 0;
+        else if (!strcmp(op, "-e") || !strcmp(op, "-f") || !strcmp(op, "-d")) {
+            struct stat st;
+            res = sys_stat(val, &st) == 0;
+            if (res && !strcmp(op, "-f")) res = !(st.flags & FS_FLAG_DIRECTORY);
+            if (res && !strcmp(op, "-d")) res = (st.flags & FS_FLAG_DIRECTORY) ? 1 : 0;
+        } else {
+            return 2;
+        }
+    } else if (end - i == 3 &&
+               (!strcmp(argv[i + 1], "=") || !strcmp(argv[i + 1], "!="))) {
+        res = !strcmp(argv[i], argv[i + 2]);
+        if (!strcmp(argv[i + 1], "!=")) res = !res;
+    } else {
+        return 2;
+    }
+    if (neg) res = !res;
+    return res ? 0 : 1;
+}
+
+static int run_builtin(char** argv, int* handled) {
+    int argc = 0;
+    while (argv[argc]) argc++;
     *handled = 1;
     if (!strcmp(argv[0], "exit")) {
-        sys_exit(0);
+        int code = g_status;
+        if (argv[1]) code = atoi(argv[1]);
+        sys_exit(code);
+        return code;
+    } else if (!strcmp(argv[0], "true")) {
+        return 0;
+    } else if (!strcmp(argv[0], "false")) {
+        return 1;
+    } else if (!strcmp(argv[0], "sleep")) {
+        int sec = argv[1] ? atoi(argv[1]) : 0;
+        if (sec > 0) sys_sleep((unsigned long)sec * 1000UL);
+        return 0;
+    } else if (!strcmp(argv[0], "test") || !strcmp(argv[0], "[")) {
+        return sh_test(argc, argv);
     } else if (!strcmp(argv[0], "cd")) {
         const char* d = argv[1] ? argv[1] : (sys_getuid() == 0 ? "/root" : "/");
-        if (sys_chdir(d) < 0) printf("sh: cd: %s: no such dir\n", d);
+        if (sys_chdir(d) < 0) {
+            printf("sh: cd: %s: %s\n", d, tr("no such dir", "нет такого каталога"));
+            return 1;
+        }
+        return 0;
     } else if (!strcmp(argv[0], "pwd")) {
         char cwd[160];
-        if (sys_getcwd(cwd, sizeof(cwd)) >= 0) printf("%s\n", cwd);
+        if (sys_getcwd(cwd, sizeof(cwd)) >= 0) { printf("%s\n", cwd); return 0; }
+        return 1;
     } else if (!strcmp(argv[0], "echo")) {
         for (int i = 1; argv[i]; i++) {
             if (i > 1) putchar(' ');
             printf("%s", argv[i]);
         }
         putchar('\n');
+        return 0;
     } else if (!strcmp(argv[0], "id")) {
         char u[32];
         get_username((int)sys_getuid(), u, sizeof(u));
         printf("uid=%d(%s) gid=%d\n", (int)sys_getuid(), u, (int)sys_getgid());
+        return 0;
     } else if (!strcmp(argv[0], "whoami")) {
         char u[32];
         get_username((int)sys_getuid(), u, sizeof(u));
         printf("%s\n", u);
+        return 0;
     } else if (!strcmp(argv[0], "ls")) {
         sh_ls(argv);
+        return 0;
     } else if (!strcmp(argv[0], "rmdir")) {
         sh_rmdir(argv);
+        return 0;
     } else if (!strcmp(argv[0], "grep")) {
         sh_grep(argv);
+        return 0;
     } else if (!strcmp(argv[0], "cat")) {
         if (!argv[1]) {
             /* Без аргумента читаем stdin (как в Linux). */
@@ -529,31 +766,37 @@ static void run_builtin(char** argv, int* handled) {
             long n;
             while ((n = sys_read(0, buf, sizeof(buf))) > 0)
                 sys_write(1, buf, (unsigned long)n);
-            return;
+            return 0;
         }
         int fd = (int)sys_open(argv[1], O_RDONLY, 0);
-        if (fd < 0) { printf("cat: %s: no such file\n", argv[1]); return; }
+        if (fd < 0) {
+            printf("cat: %s: %s\n", argv[1], tr("no such file", "файл не найден"));
+            return 1;
+        }
         char buf[512];
         long n;
         while ((n = sys_read(fd, buf, sizeof(buf))) > 0) sys_write(1, buf, (unsigned long)n);
         sys_close(fd);
+        return 0;
     } else if (!strcmp(argv[0], "touch")) {
-        if (!argv[1]) { printf("touch: usage: touch <file>\n"); return; }
+        if (!argv[1]) { printf("touch: %s\n", tr("usage: touch <file>", "использование: touch <file>")); return 1; }
         int fd = (int)sys_open(argv[1], O_CREAT | O_WRONLY, 0);
-        if (fd < 0) printf("touch: %s: failed\n", argv[1]);
-        else sys_close(fd);
+        if (fd < 0) { printf("touch: %s: %s\n", argv[1], tr("failed", "ошибка")); return 1; }
+        sys_close(fd);
+        return 0;
     } else if (!strcmp(argv[0], "rm")) {
-        if (!argv[1]) { printf("rm: usage: rm <file>\n"); return; }
-        if (sys_unlink(argv[1]) < 0) printf("rm: %s: failed\n", argv[1]);
+        if (!argv[1]) { printf("rm: %s\n", tr("usage: rm <file>", "использование: rm <file>")); return 1; }
+        if (sys_unlink(argv[1]) < 0) { printf("rm: %s: %s\n", argv[1], tr("failed", "ошибка")); return 1; }
+        return 0;
     } else if (!strcmp(argv[0], "sshkey")) {
-        int argc = 0;
-        while (argv[argc]) argc++;
         sshkey_cmd(argc, argv);
+        return 0;
     } else if (!strcmp(argv[0], "help") || !strcmp(argv[0], "?")) {
         sh_print_help();
-    } else {
-        *handled = 0;
+        return 0;
     }
+    *handled = 0;
+    return 127;
 }
 
 static int count_args(char** av) {
@@ -579,7 +822,8 @@ static int parse_redirs(char** av, struct redir* r) {
         else if (!strcmp(av[i], ">>")) op = 3;
         if (!op) { av[keep++] = av[i]; continue; }
         if (i + 1 >= n) {
-            printf("sh: redirection: missing filename\n");
+            printf("sh: %s\n", tr("redirection: missing filename",
+                                  "перенаправление: не указано имя файла"));
             av[keep] = 0;
             return -1;
         }
@@ -598,7 +842,7 @@ static int apply_child_redirs(const struct redir* r) {
         int fd = (int)sys_open(r->in, O_RDONLY, 0);
         if (fd != 0) {
             if (fd > 0) sys_close(fd);
-            printf("sh: cannot open %s\n", r->in);
+            printf("sh: %s %s\n", tr("cannot open", "не удалось открыть"), r->in);
             return -1;
         }
     }
@@ -608,7 +852,7 @@ static int apply_child_redirs(const struct redir* r) {
         int fd = (int)sys_open(r->out, flags, 0644);
         if (fd != 1) {
             if (fd > 1) sys_close(fd);
-            printf("sh: cannot open %s\n", r->out);
+            printf("sh: %s %s\n", tr("cannot open", "не удалось открыть"), r->out);
             return -1;
         }
     }
@@ -626,8 +870,8 @@ static void build_kline(char** av, char* out, size_t cap) {
 
 static void child_run(char** argv) {
     int handled = 0;
-    run_builtin(argv, &handled);
-    if (handled) sys_exit(0);
+    int rc = run_builtin(argv, &handled);
+    if (handled) sys_exit(rc);
     /* Userland binaries take precedence over kernel console commands, so
        /tmp/mkdir.elf etc. can be used in pipelines and with redirection. */
     char path[200];
@@ -640,7 +884,8 @@ static void child_run(char** argv) {
         if (n > 0) sys_write(1, kout, (unsigned long)n);
         sys_exit(0);
     }
-    run_exec(argv);
+    if (!argv[0]) sys_exit(127);
+    sys_exit(127);
 }
 
 /* ---------------- редактор строки (raw PTY) ---------------- */
@@ -873,28 +1118,67 @@ static int read_line_edited(char* buf, int cap, const char* prompt) {
     }
 }
 
-static void run_line(char* line) {
-    strcpy(g_cmdline, line);
-    int na = tokenize(line, g_argv, AMAX);
-    if (na == 0) return;
+static int glob_match(const char* pat, const char* name) {
+    const char* star = 0;
+    const char* ss = 0;
+    while (*name) {
+        if (*pat == '?' || *pat == *name) { pat++; name++; }
+        else if (*pat == '*') { star = pat++; ss = name; }
+        else if (star) { pat = star + 1; name = ++ss; }
+        else return 0;
+    }
+    while (*pat == '*') pat++;
+    return *pat == 0;
+}
+
+static char g_glob_names[32][128];
+
+static int glob_collect(const char* pat, char names[][128], int max) {
+    char cwd[160];
+    if (sys_getcwd(cwd, sizeof(cwd)) < 0) strcpy(cwd, "/");
+    int fd = (int)sys_open(cwd, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) return 0;
+    int count = 0;
+    char name[128];
+    long n;
+    while ((n = sys_getdents(fd, name, sizeof(name))) > 0) {
+        if (name[0] == '.' && pat[0] != '.') continue;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (!glob_match(pat, name)) continue;
+        if (count < max) {
+            strncpy(names[count], name, 127);
+            names[count][127] = 0;
+            count++;
+        }
+    }
+    sys_close(fd);
+    return count;
+}
+
+static int run_pipeline(char** av) {
+    int na = count_args(av);
+    if (na == 0) return 0;
 
     int pipe_at = -1;
     for (int i = 0; i < na; i++) {
-        if (!strcmp(g_argv[i], "|")) { pipe_at = i; break; }
+        if (!strcmp(av[i], "|")) { pipe_at = i; break; }
     }
     if (pipe_at > 0 && pipe_at < na - 1) {
-        g_argv[pipe_at] = 0;
-        char** left = g_argv;
-        char** right = &g_argv[pipe_at + 1];
+        av[pipe_at] = 0;
+        char** left = av;
+        char** right = &av[pipe_at + 1];
         struct redir rl = {0, 0, 0};
         struct redir rr = {0, 0, 0};
-        if (parse_redirs(left, &rl) != 0 || parse_redirs(right, &rr) != 0) return;
+        if (parse_redirs(left, &rl) != 0 || parse_redirs(right, &rr) != 0) return 1;
         if (count_args(left) == 0 || count_args(right) == 0) {
-            printf("sh: empty command in pipeline\n");
-            return;
+            printf("sh: %s\n", tr("empty command in pipeline", "пустая команда в конвейере"));
+            return 1;
         }
         int fds[2];
-        if (sys_pipe(fds) < 0) { printf("sh: pipe failed\n"); return; }
+        if (sys_pipe(fds) < 0) {
+            printf("sh: %s\n", tr("pipe failed", "ошибка pipe"));
+            return 1;
+        }
         long p1 = sys_fork();
         if (p1 == 0) {
             sys_dup2(fds[1], 1);
@@ -913,53 +1197,159 @@ static void run_line(char* line) {
         }
         sys_close(fds[0]);
         sys_close(fds[1]);
-        int st;
-        if (p1 > 0) sys_waitpid((int)p1, &st);
-        if (p2 > 0) sys_waitpid((int)p2, &st);
-        return;
+        int st1 = 0, st2 = 0;
+        if (p1 > 0) sys_waitpid((int)p1, &st1);
+        if (p2 > 0) sys_waitpid((int)p2, &st2);
+        if (p1 < 0 || p2 < 0) return 1;
+        return st2;
     }
 
     struct redir rd = {0, 0, 0};
-    if (parse_redirs(g_argv, &rd) != 0) return;
-    if (count_args(g_argv) == 0) {
-        printf("sh: empty command\n");
-        return;
+    if (parse_redirs(av, &rd) != 0) return 1;
+    if (count_args(av) == 0) {
+        printf("sh: %s\n", tr("empty command", "пустая команда"));
+        return 1;
     }
     if (rd.in || rd.out) {
         long pid = sys_fork();
         if (pid == 0) {
             if (apply_child_redirs(&rd) != 0) sys_exit(1);
-            child_run(g_argv);
+            child_run(av);
         }
-        if (pid > 0) { int st; sys_waitpid((int)pid, &st); }
-        else printf("sh: fork failed\n");
-        return;
+        if (pid > 0) { int st = 0; sys_waitpid((int)pid, &st); return st; }
+        printf("sh: %s\n", tr("fork failed", "ошибка fork"));
+        return 1;
     }
 
     int handled = 0;
-    run_builtin(g_argv, &handled);
-    if (!handled) {
-        /* Userland binaries first; kernel console commands are the fallback
-           for names that have no /tmp, /bin or /usr/bin executable. */
-        char path[200];
-        if (find_external(g_argv[0], path, sizeof(path)) == 0) {
-            long pid = sys_fork();
-            if (pid == 0) run_exec(g_argv);
-            if (pid > 0) { int st; sys_waitpid((int)pid, &st); }
-            else printf("sh: fork failed\n");
-            return;
-        }
-        static char kout[4096];
-        long n = sys_kcmd(g_cmdline, kout, sizeof(kout));
-        if (n >= 0) {
-            if (n > 0) sys_write(1, kout, (unsigned long)n);
-        } else {
-            long pid = sys_fork();
-            if (pid == 0) run_exec(g_argv);
-            if (pid > 0) { int st; sys_waitpid((int)pid, &st); }
-            else printf("sh: fork failed\n");
-        }
+    int rc = run_builtin(av, &handled);
+    if (handled) return rc;
+    /* Userland binaries first; kernel console commands are the fallback
+       for names that have no /tmp, /bin or /usr/bin executable. */
+    char path[200];
+    if (find_external(av[0], path, sizeof(path)) == 0) {
+        long pid = sys_fork();
+        if (pid == 0) run_exec(av);
+        if (pid > 0) { int st = 0; sys_waitpid((int)pid, &st); return st; }
+        printf("sh: %s\n", tr("fork failed", "ошибка fork"));
+        return 1;
     }
+    static char kout[4096];
+    char kline[LMAX];
+    build_kline(av, kline, sizeof(kline));
+    long n = sys_kcmd(kline, kout, sizeof(kout));
+    if (n >= 0) {
+        if (n > 0) sys_write(1, kout, (unsigned long)n);
+        return 0;
+    }
+    long pid = sys_fork();
+    if (pid == 0) run_exec(av);
+    if (pid > 0) { int st = 0; sys_waitpid((int)pid, &st); return st; }
+    printf("sh: %s\n", tr("fork failed", "ошибка fork"));
+    return 1;
+}
+
+static int execute_segment(char** raw, int nraw) {
+    int pos = 0;
+    int argc = 0;
+    for (int i = 0; i < nraw && argc < AMAX; i++) {
+        char* rt = raw[i];
+        if (!strcmp(rt, "|") || !strcmp(rt, "<") ||
+            !strcmp(rt, ">") || !strcmp(rt, ">>")) {
+            g_argv[argc++] = rt;
+            continue;
+        }
+        char wb[LMAX];
+        int hg = 0;
+        expand_word(rt, wb, sizeof(wb), &hg);
+        if (hg && !strchr(wb, '/')) {
+            int n = glob_collect(wb, g_glob_names, 32);
+            if (n > 0) {
+                for (int k = 0; k < n && argc < AMAX; k++) {
+                    int len = (int)strlen(g_glob_names[k]);
+                    if (pos + len + 1 > EXPAND_MAX) break;
+                    char* dst = g_expand + pos;
+                    for (int j = 0; j <= len; j++) dst[j] = g_glob_names[k][j];
+                    pos += len + 1;
+                    g_argv[argc++] = dst;
+                }
+                continue;
+            }
+        }
+        int len = (int)strlen(wb);
+        if (pos + len + 1 > EXPAND_MAX) break;
+        char* dst = g_expand + pos;
+        for (int j = 0; j <= len; j++) dst[j] = wb[j];
+        pos += len + 1;
+        g_argv[argc++] = dst;
+    }
+    g_argv[argc] = 0;
+    if (argc == 0) return 0;
+    int idx = 0;
+    while (idx < argc) {
+        char name[VNAME_MAX];
+        const char* val;
+        if (!split_assignment(g_argv[idx], name, sizeof(name), &val)) break;
+        var_set(name, val);
+        idx++;
+    }
+    if (idx >= argc) return 0;
+    return run_pipeline(&g_argv[idx]);
+}
+
+static int is_ctrl_op(const char* s) {
+    return !strcmp(s, ";") || !strcmp(s, "&&") || !strcmp(s, "||");
+}
+
+static int run_line(char* line) {
+    int nraw = tokenize_raw(line, g_raw, AMAX);
+    int i = 0;
+    int status = 0;
+    int run_next = 1;
+    while (i < nraw) {
+        int start = i;
+        while (i < nraw && !is_ctrl_op(g_raw[i])) i++;
+        if (run_next) {
+            status = execute_segment(g_raw + start, i - start);
+            g_status = status;
+        }
+        if (i >= nraw) break;
+        const char* op = g_raw[i++];
+        if (!strcmp(op, ";")) run_next = 1;
+        else if (!strcmp(op, "&&")) run_next = (status == 0);
+        else run_next = (status != 0);
+    }
+    g_status = status;
+    return status;
+}
+
+static int run_script(const char* path) {
+    int fd = (int)sys_open(path, O_RDONLY, 0);
+    if (fd < 0) {
+        printf("sh: %s: %s\n", path, tr("cannot open script", "не удалось открыть скрипт"));
+        return 1;
+    }
+    static char buf[8192];
+    long total = 0;
+    long n;
+    while (total < (long)sizeof(buf) - 1 &&
+           (n = sys_read(fd, buf + total, sizeof(buf) - 1 - total)) > 0)
+        total += n;
+    sys_close(fd);
+    buf[total] = 0;
+    char* p = buf;
+    if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB &&
+        (unsigned char)p[2] == 0xBF)
+        p += 3;
+    while (*p) {
+        char* line = p;
+        while (*p && *p != '\n') p++;
+        if (*p == '\n') { *p = 0; p++; }
+        int len = (int)strlen(line);
+        if (len > 0 && line[len - 1] == '\r') line[len - 1] = 0;
+        if (*line) run_line(line);
+    }
+    return g_status;
 }
 
 int main(int argc, char** argv) {
@@ -969,7 +1359,10 @@ int main(int argc, char** argv) {
         strncpy(line, argv[2], LMAX - 1);
         line[LMAX - 1] = 0;
         run_line(line);
-        return 0;
+        return g_status;
+    }
+    if (argc >= 2 && argv[1][0]) {
+        return run_script(argv[1]);
     }
     int tty = (sys_isatty(0) == 1);
     if (tty) sys_pty_raw(0, 1);

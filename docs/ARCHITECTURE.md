@@ -107,6 +107,9 @@ extracts the archive into `/tmp`. Shell lookup order: builtin → ELF in `/tmp`,
 Current tools:
 
 - shell with pipes, `<`, `>`, `>>`, builtins and ELF execution;
+- scripting shell: `NAME=value`/`$NAME`/`${NAME}`, `$?`, quotes, comments,
+  `;`, `&&`, `||`, `*`/`?` globbing, `sh script` files, and builtins `true`,
+  `false`, `sleep`, `test`/`[`; child exit statuses propagate into `$?`;
 - coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`,
   `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`);
 - search/links/text: `find`, `ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`,
@@ -117,9 +120,9 @@ Current tools:
 
 The 32 KiB ELF limit is not accidental: it follows from RAMFS/BSS. That is why
 utilities are small separate binaries and heavy code (miniz) is linked as
-separate compressor/decompressor objects. Next: a scripting shell
-(POSIX-like variables, quotes, `;`, `&&`, `||`, glob, script files) and Lua 5.4
-for CGI/applications (an interpreter, no JIT).
+separate compressor/decompressor objects. The shell is compiled with `-Os` so
+the scripting layer fits. Next: Lua 5.4 for CGI/applications (an interpreter,
+no JIT).
 
 ### Console, UTF-8 and Cyrillic
 
@@ -132,15 +135,20 @@ UTF-8 bytes; the screen shows the proper letters. The generated font and its
 SIL OFL 1.1 license live in `kernel/drivers/video/font8x16.h` and
 `FONT_LICENSE.txt`; the generator is `tools/gen_console_font.py`.
 
-This stage covers **output** only. Keyboard-layout switching and Cyrillic input
-from the local console are not implemented yet: the keyboard buffer returns
-bytes and `KEY_*` codes, which overlap UTF-8, so a separate event protocol is
-needed. SSH clients send UTF-8 as usual.
+**Alt+Shift** switches the US/RU (ЙЦУКЕН) keyboard layout; letters and
+punctuation are emitted as UTF-8. `KEY_*` codes moved from `0x80..0x9B` to
+`0xE0..0xF5`, so UTF-8 continuation bytes (`0x80..0xBF`) no longer collide with
+arrows/Home/Delete. `autotest keyboard` checks the toggle and input of «ф»
+(`D1 84`). Local line editing is still byte-oriented (Backspace deletes a byte,
+not a glyph), so use SSH for comfortable Russian editing; SSH clients send
+UTF-8 as usual.
 
 The help language is selected by `/etc/locale` (`en` or `ru`; the `lang
-[en|ru]` utility writes it). Kernel `help` and the user-shell help header read
-it per request and switch to Russian; command names, flags and the API are not
-translated. Other kernel/utility messages are still English — the next
+[en|ru]` utility writes it). With no file, kernel `help` and the user-shell
+help header **default to Russian**; `lang en` enables English. The file is read
+per request; command names, flags and the API are not translated. Help capture
+now uses an 8 KiB buffer (the old 2 KiB `SYS_KCMD` buffer cut off the end of
+the help). Other kernel/utility messages are still English — the next
 localisation step.
 
 ## 8. Security
@@ -168,12 +176,13 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
+Version 0.8.0: scripting shell, Alt+Shift US/RU keyboard layout, per-session
+`LANG` in the shell, Russian help by default and the full 8 KiB help capture.
 Version 0.7.0: Cyrillic in the local console (Terminus 8×16, UTF-8 decoder,
-framebuffer and VGA plane 2), `/etc/locale` + `lang` language selection, and
-Russian `help` in the kernel and user shell. Version 0.6.0 delivered the
-documentation foundation and the utilities
+framebuffer and VGA plane 2), `/etc/locale` + `lang` language selection.
+Version 0.6.0 delivered the documentation foundation and the utilities
 `find`/`ln`/`readlink`/`cut`/`tr`/`xxd`/`seq`/`basename`/`dirname`. Next:
-Russian error and utility help messages, keyboard layout, scripting shell.
+Russian messages/usage in external utilities, UTF-8 local line editing, Lua.
 
 ## 10. Where to look next
 

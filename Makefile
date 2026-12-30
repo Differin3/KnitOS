@@ -228,9 +228,9 @@ user/httpd.elf: user/httpd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/sysca
 		-o user/httpd.elf user/crt0.o user/httpd.o $(USER_LIB_OBJ)
 
 user/sh.elf: user/sh.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
-	$(CC) $(USER_CFLAGS) -c -o user/sh.o user/sh.c
+	$(CC) $(USER_CFLAGS) -Os -ffunction-sections -fdata-sections -c -o user/sh.o user/sh.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
-		-o user/sh.elf user/crt0.o user/sh.o $(USER_LIB_OBJ)
+		--gc-sections -o user/sh.elf user/crt0.o user/sh.o $(USER_LIB_OBJ)
 
 user/ksshd.elf: user/ksshd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/ksshd.o user/ksshd.c

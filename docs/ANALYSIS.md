@@ -471,3 +471,35 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   (`dist/knitos-0.7.0-x86.iso` SHA-256
   `f92e953673e998e8c7fb27e16fa81dbac7da5a9303278e7ba63927120b346a8d`);
   `install-smoke --skip-build` — PASS.
+
+## Скриптовый shell, русская клавиатура и 0.8.0 (2026-12-31)
+
+- Скриптовый `sh.elf`: переменные `NAME=value`/`$NAME`/`${NAME}`, `$?`,
+  кавычки и экранирование, комментарии, `;`, `&&`, `||`, `|`, `<`/`>`/`>>`,
+  glob `*`/`?` в текущем каталоге, `sh -c`, `sh script` с пропуском UTF-8 BOM.
+  Добавлены builtins `true`, `false`, `sleep`, `test`/`[`; ошибки shell и
+  builtins переведены на русский по `LANG`/`/etc/locale`; help shell передаёт
+  `help en|ru` ядру. Размер `sh.elf` остаётся ниже 32 КиБ (25524 байта).
+- Ядро: `task.exit_code` теперь заполняется в `SYS_EXIT`, возвращается
+  `SYS_WAIT` и становится `$?`; `SYS_KCMD` и help-буфер — 8 КиБ; русский
+  help по умолчанию; serial-зеркало пропускает UTF-8.
+- Локальная клавиатура: Alt+Shift переключает US/RU (ЙЦУКЕН), буквы вводятся
+  как UTF-8; `KEY_*` перенесены в 0xE0..0xF5, чтобы не пересекаться с UTF-8
+  continuation bytes; `autotest keyboard` проверяет переключение и «ф»
+  (`D1 84`). Локальное редактирование строки остаётся байтовым.
+- Ограничения: русские usage/ошибки большинства внешних утилит пока не
+  переведены; в shell нет `if`/циклов/функций и `export`; glob только в
+  текущем каталоге; Lua не входит в релиз.
+- Проверено локально (WSL Ubuntu, QEMU; сервер 192.168.10.2 был недоступен):
+  `python3 tools/check-docs.py` — PASS; `make release` — PASS;
+  `ci-smoke --skip-build` при 128 и 512 МиБ — PASS (включая
+  `autotest keyboard`); `install-smoke --skip-build` — PASS;
+  `ssh-smoke --skip-build` — PASS (переменные, кавычки, `&&`/`||`, `$?`,
+  glob, файлы скриптов, `test`/`[`, `LANG`, переключение языка). В
+  `ssh-smoke` добавлен повтор команды после клиентского таймаута: под QEMU
+  TCG сессии иногда зависают (воспроизводилось и до изменений 0.8.0).
+- Артефакты: `dist/knitos-0.8.0-x86.iso` SHA-256
+  `e7bdecc46f5f8eec37ea511aece051d04216c6bc7b97aa019e632767a1aa03a3`;
+  `x86.img` — `89495a3a60380be0fa7cdf7d1400e7fe78aa7ae8da9715dde4680baf9131ae58`;
+  `kernel.bin` — `c5bc4c4efe8a83939b51fe52ca543b89709f40333f5a529282081effdd167a0b`.
+  На VM300 релиз не выкатывался из-за недоступности Proxmox.

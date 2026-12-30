@@ -428,6 +428,7 @@ static void task_slot_clear(struct task* t) {
     t->wait_reason = WAIT_NONE;
     t->is_idle = false;
     t->parent_pid = -1;
+    t->exit_code = 0;
     t->cwd[0] = '/';
     t->cwd[1] = 0;
     t->cr3 = 0;
@@ -549,6 +550,7 @@ int task_fork_user(void) {
     t->wait_reason = WAIT_NONE;
     t->is_idle = false;
     t->parent_pid = parent->id;
+    t->exit_code = 0;
     t->cr3 = dir;
     t->is_user = true;
     t->user_entry = user_eip;
@@ -625,8 +627,8 @@ int task_wait_child(int pid, int* status_out) {
             found = 1;
             if (c->state == TASK_ZOMBIE) {
                 int cid = c->id;
+                if (status_out) *status_out = c->exit_code;
                 task_slot_clear(c);
-                if (status_out) *status_out = 0;
                 return cid;
             }
         }
@@ -727,6 +729,7 @@ int task_create(task_entry_fn entry, void* arg, const char* name) {
     t->wait_reason = WAIT_NONE;
     t->is_idle = false;
     t->parent_pid = g_current ? g_current->id : -1;
+    t->exit_code = 0;
     t->cr3 = 0;
     t->is_user = false;
     t->uid = g_current ? g_current->uid : 0;
@@ -1211,10 +1214,12 @@ int task_kill(int id) {
 
     if (t == g_current) {
         log_fmt3(LOG_INFO, "sched", "kill self", "id", (uint32_t)id, "ok", 1u, "x", 0u);
+        t->exit_code = 128;
         task_exit();
         return 0;
     }
 
+    t->exit_code = 128;
     t->state = TASK_ZOMBIE;
     t->entry = 0;
     t->wake_ms = 0;

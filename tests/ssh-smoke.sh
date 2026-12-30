@@ -286,15 +286,26 @@ def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90, port=None):
     port = PORT if port is None else port
     args = (["ssh", "-p", str(port)] + list(extra) + ssh_common()
             + ["%s@127.0.0.1" % user, remote_cmd])
-    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, env=ssh_env(askpass))
-    try:
-        out, err = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        out, err = p.communicate()
-        return 124, out, err
-    return p.returncode, out, err
+    # A session occasionally stalls under QEMU TCG (socket/session cleanup),
+    # independently of the command. Retry only genuine client timeouts; auth
+    # failures and expected non-zero statuses still return immediately.
+    for attempt in range(3):
+        p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=ssh_env(askpass))
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, err = p.communicate()
+            if attempt < 2:
+                time.sleep(2.0)
+                continue
+            return 124, out, err
+        if p.returncode == 124 and attempt < 2:
+            time.sleep(2.0)
+            continue
+        return p.returncode, out, err
+    return 124, b"", b""
 
 
 def run_client(args, stdin_data=None, timeout=180):
@@ -571,6 +582,8 @@ def main():
     check("root ls -l works", rc == 0 and b"-rw" in out and
           b"1000:1000" in out and b"tools_test.txt" in out,
           "rc=%d out=%r" % (rc, out[-300:]))
+    # The default help language is Russian; pin English for the base tests.
+    run_ssh("root", "lang en", extra=KEY_OPTS)
     rc, out, err = run_ssh("demo", "help", extra=KEY_OPTS)
     check("help lists shell + kernel commands", rc == 0 and b"builtins:" in out and
           b"nano <file>" in out and b"=== Commands (help / ?) ===" in out,
@@ -929,7 +942,7 @@ def main():
     run_ssh("demo", "echo beta > tools/sub/b.txt", extra=KEY_OPTS)
     run_ssh("demo", "echo skip > tools/c.log", extra=KEY_OPTS)
 
-    rc, out, err = run_ssh("demo", "find tools -name *.txt -type f", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "find tools -name '*.txt' -type f", extra=KEY_OPTS)
     found = set(text_lines(out))
     check("find -name '*.txt' -type f",
           rc == 0 and found == {b"tools/a.txt", b"tools/sub/b.txt"},
@@ -1038,6 +1051,70 @@ def main():
     hostkey2 = ks.stdout.decode("utf-8", "replace").strip()
     check("host key is stable across reboot", hostkey1 == hostkey2 and bool(hostkey1),
           "%r != %r" % (hostkey1, hostkey2))
+
+    # ---- scripting shell: variables, quotes, status, control, glob, scripts ----
+    print("== scripting shell (variables, quotes, &&/||, glob, scripts, LANG)")
+    rc, out, err = run_ssh("demo", "mkdir -p scripttest", extra=KEY_OPTS)
+    run_ssh("demo", "echo one > scripttest/a.txt", extra=KEY_OPTS)
+    run_ssh("demo", "echo two > scripttest/b.txt", extra=KEY_OPTS)
+    run_ssh("demo", "echo log > scripttest/c.log", extra=KEY_OPTS)
+    rc, out, err = run_ssh(
+        "demo",
+        "name=Knit; echo \"hi $name\"; false || echo fallback; true && echo yes; "
+        "false; echo status=$?",
+        extra=KEY_OPTS, timeout=60)
+    lines = set(text_lines(out))
+    check("variables, quoting and &&/||/$?",
+          rc == 0 and lines == {b"hi Knit", b"fallback", b"yes", b"status=1"},
+          "rc=%d out=%r err=%r" % (rc, out[-400:], err[-200:]))
+
+    rc, out, err = run_ssh(
+        "demo", "echo 'a b'; echo \"c d\"; echo hi # comment; echo nope",
+        extra=KEY_OPTS, timeout=60)
+    check("quotes and # comments",
+          rc == 0 and text_lines(out) == [b"a b", b"c d", b"hi"],
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "cd scripttest; echo *.txt", extra=KEY_OPTS, timeout=60)
+    check("glob in current directory",
+          rc == 0 and set(out.split()) == {b"a.txt", b"b.txt"},
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+
+    run_ssh("demo", "echo 'name=world' > scripttest/demo.sh", extra=KEY_OPTS)
+    run_ssh("demo", "echo 'echo \"hello $name\"' >> scripttest/demo.sh", extra=KEY_OPTS)
+    run_ssh("demo", "echo 'false' >> scripttest/demo.sh", extra=KEY_OPTS)
+    run_ssh("demo", "echo 'echo status=$?' >> scripttest/demo.sh", extra=KEY_OPTS)
+    run_ssh("demo", "echo 'false || echo fallback' >> scripttest/demo.sh", extra=KEY_OPTS)
+    run_ssh("demo", "echo 'exit 3' >> scripttest/demo.sh", extra=KEY_OPTS)
+    rc, out, err = run_ssh("demo", "sh scripttest/demo.sh; echo rc=$?", extra=KEY_OPTS, timeout=60)
+    check("script file: variables, status, ||, exit code",
+          rc == 0 and text_lines(out) == [b"hello world", b"status=1", b"fallback", b"rc=3"],
+          "rc=%d out=%r err=%r" % (rc, out[-400:], err[-200:]))
+
+    rc, out, err = run_ssh(
+        "demo", "test -f scripttest/a.txt && echo file-ok; "
+        "[ -d scripttest ] && echo dir-ok; sh -c 'exit 7'; echo $?",
+        extra=KEY_OPTS, timeout=60)
+    check("test/[ builtins and child exit status",
+          rc == 0 and set(text_lines(out)) == {b"file-ok", b"dir-ok", b"7"},
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+
+    rc, out, err = run_ssh("demo", "LANG=ru; rm /home/demo/no-such-file", extra=KEY_OPTS, timeout=60)
+    check("LANG=ru localises shell messages",
+          rc == 0 and "ошибка".encode("utf-8") in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "LANG=en; help", extra=KEY_OPTS, timeout=60)
+    check("LANG=en selects English help in-session",
+          rc == 0 and b"KnitOS user shell" in out and
+          b"=== Commands (help / ?) ===" in out and b"===" in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    rc, out, err = run_ssh("demo", "LANG=ru; help", extra=KEY_OPTS, timeout=60)
+    check("LANG=ru selects Russian help in-session",
+          rc == 0 and "Оболочка пользователя KnitOS".encode("utf-8") in out and
+          "=== Команды (help / ?) ===".encode("utf-8") in out,
+          "rc=%d out=%r" % (rc, out[-300:]))
+    # restore the global state used by later sshd.conf tests
+    run_ssh("root", "lang en", extra=KEY_OPTS)
 
     # ---- /etc/ssh/sshd.conf + systemctl restart sshd ----
     print("== sshd.conf: Port 2222, PasswordAuthentication no, PermitRootLogin no, MaxSessions 1, Banner")

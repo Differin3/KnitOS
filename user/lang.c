@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
             buf[n] = 0;
             printf("locale: %s\n", buf);
         } else {
-            printf("locale: en (default)\n");
+            printf("locale: ru (default)\n");
         }
         return 0;
     }

@@ -1390,7 +1390,9 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             (cmd_name_len==1 && cmd_name[0]=='?')) {
             char loc[8];
             int lr = vfs_read("/etc/locale", loc, sizeof(loc) - 1);
-            int ru = lr >= 2 && loc[0] == 'r' && loc[1] == 'u';
+            int ru = !(lr >= 2 && loc[0] == 'e' && loc[1] == 'n');
+            if (argc >= 2 && !strcmp(argv[1], "en")) ru = 0;
+            else if (argc >= 2 && !strcmp(argv[1], "ru")) ru = 1;
             if (ru) {
                 terminal_writestring("\n=== Команды (help / ?) ===");
                 terminal_writestring("\nФайлы:");
@@ -1434,6 +1436,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
                 terminal_writestring("\n  Tab          автодополнение (2x=список, 3x=цикл)");
                 terminal_writestring("\n  Shift+key    спецсимволы: ? ! @ * ( ) - _ + и т.п.");
                 terminal_writestring("\n  Up/Down      история команд   PgUp/PgDn прокрутка");
+                terminal_writestring("\n  Alt+Shift    переключить раскладку RU/EN");
                 terminal_writestring("\nNano:");
                 terminal_writestring("\nNano (^G справка): ^O сохранить ^X выход ^W поиск ^K вырезать ^U вставить ^_ переход");
                 terminal_writestring("\nПримеры:");
@@ -1483,6 +1486,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             terminal_writestring("\n  Tab          autocomplete (2x=list, 3x=cycle)");
             terminal_writestring("\n  Shift+key    special chars: ? ! @ * ( ) - _ + etc.");
             terminal_writestring("\n  Up/Down      command history   PgUp/PgDn scroll");
+            terminal_writestring("\n  Alt+Shift    switch keyboard layout RU/EN");
             terminal_writestring("\nNano editor:");
             terminal_writestring("\nNano (^G help): ^O save ^X exit ^W search ^K cut ^U paste ^_ goto");
             terminal_writestring("\nExamples:");
@@ -5130,7 +5134,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
                 redraw_input_line();
                 tab_last_line_len = (size_t)-1;
                 tab_cycle_idx = -1;
-            } else if (uc < 0x80 && c >= 32) {
+            } else if (uc >= 32) {
                 if (line_len < sizeof(line) - 1) {
                     if (terminal_in_scrollback()) terminal_leave_scrollback();
                     bool mid = (cur_pos < line_len);

@@ -56,15 +56,23 @@ in CI.
 
 - The canonical interface stays English; the help language is selected by
   `/etc/locale` (`en` / `ru`), written by the `lang [en|ru]` utility (root
-  required). Honouring a per-session `LANG` is planned.
+  required). **With no file, help defaults to Russian**; `lang en` switches it
+  to English. Honouring a per-session `LANG` is planned.
 - Kernel `help` and the user-shell help header now switch to Russian at
-  runtime, without rebooting and without translating command names. Russian
-  error messages, utility usage strings and the remaining kernel messages are
-  the next step and need a message catalog.
+  runtime, without rebooting and without translating command names. Shell
+  messages and the new builtins (`cd`, `cat`, `rm`, `test`, redirection
+  errors) are localised too. Russian error/usage messages of external
+  utilities (coreutils/archivers) and the remaining kernel messages are the
+  next step and need a message catalog.
 - Cyrillic is already rendered in the local console through the terminal UTF-8
-  decoder and the Terminus 8×16 font (framebuffer and VGA plane 2). Local
-  Russian keyboard input is not implemented yet; SSH clients send UTF-8 as
-  usual (see `docs/ARCHITECTURE.md`).
+  decoder and the Terminus 8×16 font (framebuffer and VGA plane 2). Alt+Shift
+  switches US/RU (ЙЦУКЕН) and letters are emitted as UTF-8; SSH clients send
+  UTF-8 as usual. Local line editing is still byte-oriented (Backspace deletes
+  a byte, not a glyph), so use SSH for comfortable Russian editing (see
+  `docs/ARCHITECTURE.md`).
+- `LANG=en|ru` in the shell overrides message/help language for the session;
+  `lang` and `/etc/locale` remain the system setting. Messages from most
+  external utilities are still English — the next message-catalog layer.
 
 ## Code comments
 

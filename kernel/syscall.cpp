@@ -729,7 +729,7 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             char kcmd[128];
             if (user_str_copy(kcmd, sizeof(kcmd), (const char*)args->arg1, caller_cs, usermax) != 0)
                 return -1;
-            static char kout[2048];
+            static char kout[8192];
             int n = kernel_run_command(kcmd, kout, sizeof(kout));
             if (n <= 0) return n;
             size_t ulen = (size_t)args->arg3;
@@ -794,9 +794,12 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                 return -1;
             return r;
         }
-        case SYS_EXIT:
+        case SYS_EXIT: {
+            struct task* cur = sched_current();
+            if (cur) cur->exit_code = (int)args->arg1;
             task_exit();
             return 0;
+        }
         case SYS_YIELD:
             sched_yield();
             return 0;

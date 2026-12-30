@@ -43,6 +43,7 @@ import selectors
 import subprocess
 import sys
 import time
+import codecs
 
 root, img, logdir, qemu_bin = sys.argv[1:5]
 
@@ -71,6 +72,8 @@ except OSError as e:
 sel = selectors.DefaultSelector()
 sel.register(proc.stdout, selectors.EVENT_READ)
 buf = []
+# Decode incrementally: UTF-8 sequences may be split across read() chunks.
+utf8_decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
 
 def pump(seconds=0.2):
@@ -86,7 +89,7 @@ def pump(seconds=0.2):
                 return
             if not data:
                 return
-            buf.append(data.decode("utf-8", "replace"))
+            buf.append(utf8_decoder.decode(data))
 
 
 def text():
@@ -158,11 +161,12 @@ def main():
 
     # ---- shell basics ----
     check("version\n", "KnitOS", 30, "shell: version")
-    check("help\n", "Commands", 30, "shell: help")
+    check("help\n", "Команды", 30, "shell: help")
     check("ls /\n", "etc", 30, "shell: ls /")
 
     # ---- in-guest autotests ----
     check("autotest vga\n", "[AUTOTEST] vga ok", 60, "autotest vga")
+    check("autotest keyboard\n", "[AUTOTEST] keyboard ok", 60, "autotest keyboard")
     check("autotest fs\n", "[AUTOTEST] fs ok", 180, "autotest fs")
 
     # ---- privilege boundary from ring3 (SYS_KCMD / SYS_KILL / ioctl / mmap) ----

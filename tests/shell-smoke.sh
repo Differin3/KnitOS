@@ -33,8 +33,9 @@ cleanup() { kill "$QEMU_PID" 2>/dev/null || true; wait "$QEMU_PID" 2>/dev/null |
 trap cleanup EXIT
 
 python3 - "$SERIAL_PORT" "$BOOT_TIMEOUT" "$SERIAL_LOG" <<'PY'
-import os, socket, sys, threading, time
+import os, socket, sys, threading, time, codecs
 PORT=int(sys.argv[1]); BOOT=float(sys.argv[2]); LOG=sys.argv[3]
+utf8_decoder=codecs.getincrementaldecoder("utf-8")("replace")
 buf=[]; lock=threading.Lock(); stop=threading.Event()
 def text():
     with lock: return "".join(buf)
@@ -44,7 +45,7 @@ def reader(sock):
             try: data=sock.recv(4096)
             except OSError: break
             if not data: break
-            s=data.decode("utf-8",errors="replace")
+            s=utf8_decoder.decode(data)
             with lock: buf.append(s)
             f.write(s); f.flush()
             sys.stdout.write(s); sys.stdout.flush()
@@ -74,7 +75,7 @@ print("[PASS] boot + FS")
 base=len(text())
 print("== send help")
 sock.sendall(b"help\n")
-if not wait(["=== Commands"], 20, "help"):
+if not wait(["builtins:"], 20, "help"):
     print("[FAIL] help"); print(text()[base:]); sys.exit(1)
 print("[PASS] help")
 base=len(text())

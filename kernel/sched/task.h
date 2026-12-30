@@ -57,6 +57,7 @@ struct task {
     enum task_wait_reason wait_reason;
     bool is_idle;
     int parent_pid;
+    int exit_code;
     char cwd[TASK_CWD_MAX];
     struct task_fd fds[TASK_FD_MAX];
     uint32_t cr3;         /* 0 = kernel shared page dir */

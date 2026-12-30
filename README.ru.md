@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.7.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.8.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -40,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.7.0 (dev-disk-AHCI-PCI)
+KnitOS 0.8.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -86,8 +86,9 @@ KnitOS 0.7.0 (dev-disk-AHCI-PCI)
 - Архивы и сжатие: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE взят из небольшого vendored-ядра **miniz** (лимит файла RAMFS 32 КиБ сохранён: в каждый ELF линкуется только нужная половина — компрессор или декомпрессор)
 - Поиск, ссылки и текст: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; для них добавлены системные вызовы `symlink`/`readlink`
 - Русский — полноценный язык документации: политика, глоссарий и архитектурное руководство ведутся на русском и английском на равных — см. [docs/LANGUAGE_POLICY.ru.md](docs/LANGUAGE_POLICY.ru.md) и [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
-- Кириллица в локальной консоли: шрифт Terminus 8x16 (латиница, кириллица, пунктуация), UTF-8-декодер в терминале, отрисовка на framebuffer и загрузка шрифта в VGA plane 2. `cat` UTF-8-файла показывает русский текст; переключение раскладки клавиатуры — следующий шаг
-- Runtime-язык: `/etc/locale` (`en`/`ru`) и утилита `lang [en|ru]`; `help` ядра и оболочки переключается на русский, а имена команд, флаги и API остаются английскими
+- Кириллица в локальной консоли: шрифт Terminus 8x16 (латиница, кириллица, пунктуация), UTF-8-декодер в терминале, отрисовка на framebuffer и загрузка шрифта в VGA plane 2. `cat` UTF-8-файла показывает русский текст. **Alt+Shift переключает раскладку US/RU** (ЙЦУКЕН, UTF-8-ввод; коды спецклавиш вынесены за диапазон UTF-8)
+- Runtime-язык: `/etc/locale` (`en`/`ru`) и утилита `lang [en|ru]`; `help` ядра и оболочки **по умолчанию русский** (если файла нет), `lang en` переключает на английский; имена команд, флаги и API не переводятся. Вывод `help` больше не обрезается (буфер 8 КиБ); `LANG=en|ru` переопределяет язык оболочки в сессии
+- Скриптовый shell: `NAME=value`, `$NAME`, `${NAME}`, `$?`, кавычки `'...'`/`"..."`, комментарии `#`, `;`, `&&`, `||`, `|`, `<`/`>`/`>>`, glob `*.txt`, файлы скриптов (`sh script`), builtins `true`, `false`, `sleep`, `test`/`[`; коды возврата дочерних задач ядра становятся `$?`
 
 </td></tr>
 </table>
@@ -195,7 +196,7 @@ BIOS-загрузочный образ диска:
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.7.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.8.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -397,8 +398,8 @@ make check                          # проверка kernel.bin + myos.iso
 
 CI также **загружает ISO в QEMU** (без экрана, serial через stdio) и запускает
 [`tests/ci-smoke.sh`](tests/ci-smoke.sh): вход по serial-консоли, проверка shell,
-`autotest vga` / `autotest fs`, границы прав по uid (`runelf sectest`: проверки
-ring3 → ring0) и проверка пароля (PBKDF2):
+`autotest vga` / `autotest keyboard` / `autotest fs`, границы прав по uid
+(`runelf sectest`: проверки ring3 → ring0) и проверка пароля (PBKDF2):
 
 ```bash
 tests/ci-smoke.sh              # сборка + прогон (нужны qemu-system-i386, python3)
@@ -417,8 +418,10 @@ tests/ci-smoke.sh --skip-build # использовать уже собранн�
 userland coreutils и перенаправления/конвейеры shell, архивы
 (`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip`, включая проверку host-клиентом),
 поиск/ссылки/текст (`find`, `ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`,
-`basename`, `dirname`), переключение языка (`lang ru`/`lang en`, русский
-`help`), интерактивную сессию после 70 с простоя, целостность вывода ~20 КБ,
+`basename`, `dirname`), скриптовые возможности shell (переменные, кавычки,
+`&&`/`||`, `$?`, glob, файлы скриптов, `test`/`[`), переключение языка
+(`lang ru`/`lang en`, `LANG` в сессии, русский `help`), интерактивную сессию
+после 70 с простоя, целостность вывода ~20 КБ,
 сохранение ключа хоста после перезагрузки и опции `sshd.conf` (порт, баннер,
 отключение пароля/root, `MaxSessions`) (нужен OpenSSH client: `ssh`, `sftp`,
 `scp`, `ssh-keygen`):

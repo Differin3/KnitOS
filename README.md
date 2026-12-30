@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.7.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.8.0-informational.svg)](#)
 
 **English · [Русский](README.ru.md)**
 
@@ -40,7 +40,7 @@ KnitOS is a monolithic **32-bit x86** kernel that boots via **GRUB Multiboot2** 
 It targets both **VGA text mode** and **framebuffer** consoles, runs in QEMU, and can be exercised over a **serial console** (`COM1`) — which makes it easy to script and test.
 
 ```
-KnitOS 0.7.0 (dev-disk-AHCI-PCI)
+KnitOS 0.8.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Features
@@ -86,8 +86,9 @@ KnitOS 0.7.0 (dev-disk-AHCI-PCI)
 - Archives & compression: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE comes from a small vendored **miniz** core (the 32 KiB RAMFS file limit is kept by linking only the needed compressor or decompressor half per ELF)
 - Search, links and text tools: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; the `symlink`/`readlink` syscalls were added for them
 - Russian is a first-class documentation language: policy, terminology and the architecture guide are maintained in Russian and English on equal terms — see [docs/LANGUAGE_POLICY.md](docs/LANGUAGE_POLICY.md) and [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
-- Cyrillic in the local console: Terminus 8x16 font (Latin, Cyrillic, punctuation), a UTF-8 decoder in the terminal, framebuffer rendering and VGA plane-2 font loading; `cat` of a UTF-8 file renders Russian. Keyboard-layout switching is the next step
-- Runtime language: `/etc/locale` (`en`/`ru`) and `lang [en|ru]`; kernel and user-shell `help` switch to Russian while command names, flags and the API stay English
+- Cyrillic in the local console: Terminus 8x16 font (Latin, Cyrillic, punctuation), a UTF-8 decoder in the terminal, framebuffer rendering and VGA plane-2 font loading; `cat` of a UTF-8 file renders Russian. **Alt+Shift switches the US/Russian keyboard layout** (ЙЦУКЕН/JCUKEN layout, UTF-8 input; special key codes moved out of the UTF-8 byte range)
+- Runtime language: `/etc/locale` (`en`/`ru`) and `lang [en|ru]`; kernel and user-shell `help` default to Russian when the file is absent and `lang en` switches to English, while command names, flags and the API stay English. Help output is no longer truncated (8 KiB buffer); `LANG=en|ru` overrides the shell language per session
+- Scripting shell: `NAME=value`, `$NAME`, `${NAME}`, `$?`, `'...'`/`"..."` quoting, `#` comments, `;`, `&&`, `||`, `|`, `<`/`>`/`>>`, `*.txt` globbing, script files (`sh script`), and new builtins `true`, `false`, `sleep`, `test`/`[`; kernel child exit codes propagate as shell `$?`
 
 </td></tr>
 </table>
@@ -196,7 +197,7 @@ image directly (no ISO):
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.7.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.8.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -398,8 +399,9 @@ The built `myos.iso` is uploaded as a workflow artifact.
 
 CI also **boots the ISO in QEMU** (headless, serial on stdio) and runs
 [`tests/ci-smoke.sh`](tests/ci-smoke.sh): it logs in over the serial console, checks
-the shell, the in-guest `autotest vga` / `autotest fs`, the uid permission boundary
-(`runelf sectest`: ring3 → ring0 checks), and password verification (PBKDF2):
+the shell, the in-guest `autotest vga` / `autotest keyboard` / `autotest fs`,
+the uid permission boundary (`runelf sectest`: ring3 → ring0 checks), and
+password verification (PBKDF2):
 
 ```bash
 tests/ci-smoke.sh              # build + run (needs qemu-system-i386, python3)
@@ -417,8 +419,9 @@ WOFF2 assets with correct Content-Type), user-shell tools (`ls -l`,
 userland coreutils and shell redirection/pipelines, archive utilities
 (`tar`/`gzip`/`gunzip`/`zcat`/`zip`/`unzip` incl. host-side validation),
 search/link/text tools (`find`, `ln`, `readlink`, `cut`, `tr`, `xxd`, `seq`,
-`basename`, `dirname`), runtime language switching (`lang ru`/`lang en`,
-Russian help), an
+`basename`, `dirname`), shell scripting (variables, quotes, `&&`/`||`, `$?`,
+globbing, script files, `test`/`[`), runtime language switching (`lang
+ru`/`lang en`, per-session `LANG`, Russian help), an
 interactive session idling for 70 s, loss-free 20 KB output, host-key
 persistence across a reboot, and `sshd.conf` options (port, banner,
 password/root toggles, `MaxSessions`)

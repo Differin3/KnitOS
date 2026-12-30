@@ -146,6 +146,77 @@ static bool kb_ctrl(void) {
     return kb_lctrl || kb_rctrl;
 }
 
+static volatile bool kb_ru_layout = false;
+static volatile bool kb_toggle_armed = false;
+
+static void kb_layout_check(void) {
+    bool combo = kb_shift() && (kb_lalt || kb_ralt);
+    if (combo && !kb_toggle_armed) {
+        kb_ru_layout = !kb_ru_layout;
+        kb_toggle_armed = true;
+    } else if (!combo) {
+        kb_toggle_armed = false;
+    }
+}
+
+/* US QWERTY physical key -> Russian ЙЦУКЕН Unicode code point.
+   Letters use Shift XOR Caps; punctuation that carries a Cyrillic letter
+   follows the same rule. */
+static uint16_t kb_ru_char(char base, bool shifted, bool caps) {
+    uint16_t cp = 0;
+    switch (base) {
+        case 'q': cp = 0x439; break;
+        case 'w': cp = 0x446; break;
+        case 'e': cp = 0x443; break;
+        case 'r': cp = 0x43A; break;
+        case 't': cp = 0x435; break;
+        case 'y': cp = 0x43D; break;
+        case 'u': cp = 0x433; break;
+        case 'i': cp = 0x448; break;
+        case 'o': cp = 0x449; break;
+        case 'p': cp = 0x437; break;
+        case '[': cp = 0x445; break;
+        case ']': cp = 0x44A; break;
+        case 'a': cp = 0x444; break;
+        case 's': cp = 0x44B; break;
+        case 'd': cp = 0x432; break;
+        case 'f': cp = 0x430; break;
+        case 'g': cp = 0x43F; break;
+        case 'h': cp = 0x440; break;
+        case 'j': cp = 0x43E; break;
+        case 'k': cp = 0x43B; break;
+        case 'l': cp = 0x434; break;
+        case ';': cp = 0x436; break;
+        case '\'': cp = 0x44D; break;
+        case '`': cp = 0x451; break;
+        case 'z': cp = 0x44F; break;
+        case 'x': cp = 0x447; break;
+        case 'c': cp = 0x441; break;
+        case 'v': cp = 0x43C; break;
+        case 'b': cp = 0x438; break;
+        case 'n': cp = 0x442; break;
+        case 'm': cp = 0x44C; break;
+        case ',': cp = 0x431; break;
+        case '.': cp = 0x44E; break;
+        case '/': return shifted ? ',' : '.';
+        default: return 0;
+    }
+    if (shifted ^ caps) {
+        if (cp >= 0x430 && cp <= 0x44F) cp -= 0x20;
+        else if (cp == 0x451) cp = 0x401;
+    }
+    return cp;
+}
+
+static void kb_push_utf8(uint16_t cp) {
+    if (cp < 0x80) {
+        kb_push((uint8_t)cp);
+    } else {
+        kb_push((uint8_t)(0xC0 | (cp >> 6)));
+        kb_push((uint8_t)(0x80 | (cp & 0x3F)));
+    }
+}
+
 static char kb_letter_case(char c) {
     if (c >= 'a' && c <= 'z') {
         bool upper = kb_shift() ^ kb_caps;
@@ -244,8 +315,8 @@ static void kb_handle_byte(uint8_t scancode) {
     uint8_t code = (uint8_t)(scancode & 0x7F);
 
     /* Modifiers */
-    if (code == 0x2A) { kb_lshift = !release; return; }
-    if (code == 0x36) { kb_rshift = !release; return; }
+    if (code == 0x2A) { kb_lshift = !release; kb_layout_check(); return; }
+    if (code == 0x36) { kb_rshift = !release; kb_layout_check(); return; }
     if (code == 0x1D) {
         if (extended) kb_rctrl = !release;
         else kb_lctrl = !release;
@@ -254,6 +325,7 @@ static void kb_handle_byte(uint8_t scancode) {
     if (code == 0x38) {
         if (extended) kb_ralt = !release;
         else kb_lalt = !release;
+        kb_layout_check();
         return;
     }
 
@@ -318,6 +390,13 @@ static void kb_handle_byte(uint8_t scancode) {
         return;
     }
 
+    if (kb_ru_layout) {
+        uint16_t cp = kb_ru_char(base, kb_shift(), kb_caps);
+        if (cp) {
+            kb_push_utf8(cp);
+            return;
+        }
+    }
     kb_push((uint8_t)out);
 }
 
@@ -347,6 +426,8 @@ void keyboard_test_reset(void) {
     kb_num = true;
     kb_scroll = false;
     kb_leds_dirty = false;
+    kb_ru_layout = false;
+    kb_toggle_armed = false;
     irq_restore(f);
 }
 
@@ -468,6 +549,7 @@ char keyboard_poll(void) {
 bool keyboard_shift_down(void) { return kb_shift(); }
 bool keyboard_ctrl_down(void) { return kb_ctrl(); }
 bool keyboard_alt_down(void) { return kb_lalt || kb_ralt; }
+bool keyboard_ru_on(void) { return kb_ru_layout; }
 bool keyboard_caps_on(void) { return kb_caps; }
 bool keyboard_num_on(void) { return kb_num; }
 

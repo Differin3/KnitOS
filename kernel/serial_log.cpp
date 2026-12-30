@@ -14,13 +14,13 @@ static int g_telnet_skip = 0;
  *  0 = нет, 1 = ESC получен, 2 = ESC[ получен, 3-6 = ожидание '~' */
 static int g_esc_state = 0;
 
-#define KEY_UP      0x80
-#define KEY_DOWN    0x81
-#define KEY_LEFT    0x82
-#define KEY_RIGHT   0x83
-#define KEY_HOME    0x86
-#define KEY_END     0x87
-#define KEY_DELETE  0x89
+#define KEY_UP      0xE0
+#define KEY_DOWN    0xE1
+#define KEY_LEFT    0xE2
+#define KEY_RIGHT   0xE3
+#define KEY_HOME    0xE6
+#define KEY_END     0xE7
+#define KEY_DELETE  0xE9
 
 static inline uint8_t ser_inb(uint16_t port) {
     uint8_t v;
@@ -131,7 +131,10 @@ void log_mirror_char(char c) {
         ser_putchar('\r');
         return;
     }
-    if (c == '\t' || (c >= 32 && c < 127)) {
+    /* Pass UTF-8 bytes through: >= 0x80 are printable in a UTF-8 stream.
+       Control bytes other than tab/CR/LF/BS are still suppressed. */
+    unsigned char uc = (unsigned char)c;
+    if (c == '\t' || (uc >= 32 && uc != 127)) {
         ser_putchar(c);
     }
 }

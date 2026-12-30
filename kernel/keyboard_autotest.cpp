@@ -131,6 +131,24 @@ int keyboard_autotest_run(void) {
     }
     kbd_ok("kbd_caps_ok");
 
+    /* --- ru layout: Alt+Shift toggles, 'a' -> U+0444 (D1 84) --- */
+    keyboard_test_reset();
+    {
+        const uint8_t combo[] = { 0x38, 0x36, 0xB6, 0xB8 };
+        inject_bytes(combo, sizeof(combo));
+        if (!keyboard_ru_on()) return kbd_fail_end("kbd_ru_toggle", -8);
+        tap(0x1E); /* a */
+        char u0 = keyboard_getchar();
+        char u1 = keyboard_getchar();
+        if ((uint8_t)u0 != 0xD1 || (uint8_t)u1 != 0x84)
+            return kbd_fail_end("kbd_ru_utf8", -8);
+        inject_bytes(combo, sizeof(combo));
+        if (keyboard_ru_on()) return kbd_fail_end("kbd_ru_toggle_off", -8);
+        tap(0x1E);
+        if (keyboard_getchar() != 'a') return kbd_fail_end("kbd_ru_restore", -8);
+    }
+    kbd_ok("kbd_ru_ok");
+
     /* --- burst: 100 keys without drops --- */
     keyboard_test_reset();
     {
