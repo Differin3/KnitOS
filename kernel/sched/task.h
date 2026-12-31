@@ -144,6 +144,8 @@ int task_spawn_user_file_uid(const char* path, const char* name, uint16_t uid);
  */
 int task_exec_user(const char* path);
 int task_exec_user_argv(const char* path, int argc, const char* const* argv);
+int task_exec_user_argv_env(const char* path, int argc, const char* const* argv,
+                            int envc, const char* const* envp);
 int task_fork_user(void);
 int task_wait_child(int pid, int* status_out);
 /* Неблокирующий сбор зомби текущей задачи: pid или 0. */

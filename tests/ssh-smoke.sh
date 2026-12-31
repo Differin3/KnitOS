@@ -1173,6 +1173,40 @@ def main():
           "text=%r" % last_text)
     check("shell UTF-8 left/delete in line editor", ok_ld,
           "text=%r" % last_text)
+    # ---- Shell 2.0: control flow, functions, env, substitution, globbing ----
+    print("== Shell 2.0")
+    sh2 = (
+        "if [ 1 = 1 ]; then echo IF_OK; else echo IF_BAD; fi; "
+        "if false; then echo BAD; elif true; then echo ELIF_OK; else echo BAD; fi; "
+        "for i in 1 2 3; do echo F$i; done; "
+        "i=0; while [ $i -lt 3 ]; do echo W$i; i=$((i+1)); done; "
+        "f() { echo FN-$1-$#; return 7; }; f a b; echo FRET=$?; "
+        "echo SUB=$(echo hi); export EX=yes; env; sh -c 'echo CHILD=$EX'; "
+        "unset EX; sh -c 'echo UNSET=$EX'; "
+        "sh -c 'echo POS=$0:$1:$2:$#' NAME A B; "
+        "echo 'echo SOURCED=$1' > /tmp/s2.sh; . /tmp/s2.sh z; "
+        "mkdir -p /tmp/s2d; touch /tmp/s2d/a.txt; touch /tmp/s2d/b.txt; "
+        "echo GLOB /tmp/s2d/*.txt"
+    )
+    rc, out, err = run_ssh("demo", sh2, extra=KEY_OPTS, timeout=90)
+    lines2 = text_lines(out)
+    check("Shell 2.0 if/elif/for/while",
+          rc == 0 and b"IF_OK" in lines2 and b"ELIF_OK" in lines2 and
+          [x for x in lines2 if x in (b"F1", b"F2", b"F3")] == [b"F1", b"F2", b"F3"] and
+          [x for x in lines2 if x in (b"W0", b"W1", b"W2")] == [b"W0", b"W1", b"W2"],
+          "rc=%d out=%r err=%r" % (rc, out[-500:], err[-200:]))
+    check("Shell 2.0 functions, return, substitution",
+          b"FN-a-2" in lines2 and b"FRET=7" in lines2 and b"SUB=hi" in lines2,
+          "out=%r" % out[-500:])
+    check("Shell 2.0 export/environment and positional params",
+          b"EX=yes" in lines2 and b"CHILD=yes" in lines2 and
+          b"UNSET=" in lines2 and b"POS=NAME:A:B:2" in lines2,
+          "out=%r" % out[-500:])
+    check("Shell 2.0 source and path globbing",
+          b"SOURCED=z" in lines2 and
+          any(x.startswith(b"GLOB ") and b"/tmp/s2d/a.txt" in x and b"/tmp/s2d/b.txt" in x
+              for x in lines2),
+          "out=%r" % out[-500:])
     # restore the global state used by later sshd.conf tests
     run_ssh("root", "lang en", extra=KEY_OPTS)
 

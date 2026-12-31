@@ -774,7 +774,9 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             if (user_str_copy(path, sizeof(path), (const char*)args->arg1, caller_cs, usermax) != 0)
                 return -1;
             const char* kargv[16];
-            static char abuf[16][128];
+            /* Scripts/ssh exec commands can exceed the old 127-byte limit
+               (Shell 2.0 control flow, command substitution, functions). */
+            static char abuf[16][1024];
             int argc = 0;
             uint32_t uargv = args->arg2;
             if (uargv) {
@@ -786,7 +788,20 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
                     kargv[argc] = abuf[argc];
                 }
             }
-            return task_exec_user_argv(path, argc, kargv);
+            const char* kenvp[16];
+            static char ebuf[16][512];
+            int envc = 0;
+            uint32_t uenvp = args->arg3;
+            if (uenvp) {
+                for (; envc < 16; envc++) {
+                    uint32_t eptr = 0;
+                    if (user_copy_in(&eptr, (const void*)(uenvp + (uint32_t)envc * 4), 4, caller_cs, usermax) != 0) break;
+                    if (eptr == 0) break;
+                    if (user_str_copy(ebuf[envc], sizeof(ebuf[envc]), (const char*)eptr, caller_cs, usermax) != 0) break;
+                    kenvp[envc] = ebuf[envc];
+                }
+            }
+            return task_exec_user_argv_env(path, argc, kargv, envc, kenvp);
         }
         case SYS_FORK:
             return task_fork_user();

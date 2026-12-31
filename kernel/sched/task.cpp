@@ -149,7 +149,8 @@ int task_enable_aspace(int id) {
 
 static struct task* task_alloc_slot(void);
 static void task_setup_stack(struct task* t);
-static uint32_t user_prepare_args(uint32_t stack_top, int argc, const char* const* argv);
+static uint32_t user_prepare_args(uint32_t stack_top, int argc, const char* const* argv,
+                                  int envc, const char* const* envp);
 static void user_task_trampoline(void* arg);
 
 /* Выделение identity-слота стека для user-процесса (4MB страница PSE).
@@ -315,7 +316,8 @@ static const char* task_path_base(const char* path) {
 
 /* exec для ring3: заменяет образ текущей задачи ELF-файлом из ФС.
    При успехе возврата НЕТ — задача уходит в ring3 с новой программой. */
-int task_exec_user_argv(const char* path, int argc, const char* const* argv) {
+int task_exec_user_argv_env(const char* path, int argc, const char* const* argv,
+                            int envc, const char* const* envp) {
     if (!g_sched_ready || !g_current || !g_current->is_user || !path || !path[0]) {
         return -1;
     }
@@ -399,10 +401,14 @@ int task_exec_user_argv(const char* path, int argc, const char* const* argv) {
             argv = argv0;
             argc = 1;
         }
-        uint32_t usp = user_prepare_args(nstack, argc, argv);
+        uint32_t usp = user_prepare_args(nstack, argc, argv, envc, envp);
         user_mode_enter(entry, usp);
     }
     return 0;
+}
+
+int task_exec_user_argv(const char* path, int argc, const char* const* argv) {
+    return task_exec_user_argv_env(path, argc, argv, 0, 0);
 }
 
 int task_exec_user(const char* path) {
@@ -469,18 +475,31 @@ static void user_task_trampoline(void* arg) {
     paging_set_user_esp0(t->kstack_top);
     const char* argv0[1];
     argv0[0] = t->name[0] ? t->name : "app";
-    uint32_t usp = user_prepare_args(t->user_stack, 1, argv0);
+    uint32_t usp = user_prepare_args(t->user_stack, 1, argv0, 0, 0);
     user_mode_enter(t->user_entry, usp);
     task_exit();
 }
 
-/* Готовит начальный user-стек: [argc][argv[0]..argv[n-1]][NULL][NULL(envp)][строки].
+/* Готовит начальный user-стек: [argc][argv...][NULL][envp...][NULL][строки].
    Возвращает новый ESP (указывает на argc). */
-static uint32_t user_prepare_args(uint32_t stack_top, int argc, const char* const* argv) {
+static uint32_t user_prepare_args(uint32_t stack_top, int argc, const char* const* argv,
+                                  int envc, const char* const* envp) {
     if (argc < 0) argc = 0;
     if (argc > 8) argc = 8;
+    if (envc < 0) envc = 0;
+    if (envc > 16) envc = 16;
     uint32_t sp = stack_top & ~3u;
     uint32_t ptrs[8];
+    uint32_t eptrs[16];
+    for (int i = envc - 1; i >= 0; i--) {
+        const char* s = envp[i] ? envp[i] : "";
+        size_t len = 0;
+        while (s[len]) len++;
+        len++;
+        sp -= (uint32_t)len;
+        for (size_t k = 0; k < len; k++) ((char*)sp)[k] = s[k];
+        eptrs[i] = sp;
+    }
     for (int i = argc - 1; i >= 0; i--) {
         const char* s = argv[i] ? argv[i] : "";
         size_t len = 0;
@@ -490,7 +509,8 @@ static uint32_t user_prepare_args(uint32_t stack_top, int argc, const char* cons
         for (size_t k = 0; k < len; k++) ((char*)sp)[k] = s[k];
         ptrs[i] = sp;
     }
-    sp -= 4; *(uint32_t*)sp = 0;            /* envp[0] = NULL */
+    sp -= 4; *(uint32_t*)sp = 0;            /* envp[envc] = NULL */
+    for (int i = envc - 1; i >= 0; i--) { sp -= 4; *(uint32_t*)sp = eptrs[i]; }
     sp -= 4; *(uint32_t*)sp = 0;            /* argv[argc] = NULL */
     for (int i = argc - 1; i >= 0; i--) { sp -= 4; *(uint32_t*)sp = ptrs[i]; }
     sp -= 4; *(uint32_t*)sp = (uint32_t)argc;

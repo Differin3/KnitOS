@@ -28,7 +28,7 @@ USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
 	user/base64.elf user/sha256sum.elf user/tar.elf user/gzip.elf user/gunzip.elf \
 	user/zcat.elf user/zip.elf user/unzip.elf user/find.elf user/ln.elf user/readlink.elf \
 	user/cut.elf user/tr.elf user/xxd.elf user/seq.elf user/basename.elf user/dirname.elf \
-	user/lang.elf
+	user/lang.elf user/sshkey.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
@@ -235,7 +235,7 @@ user/httpd.elf: user/httpd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/sysca
 		-o user/httpd.elf user/crt0.o user/httpd.o $(USER_LIB_OBJ)
 
 user/sh.elf: user/sh.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
-	$(CC) $(USER_CFLAGS) -Os -ffunction-sections -fdata-sections -c -o user/sh.o user/sh.c
+	$(CC) $(USER_CFLAGS) -Oz -ffunction-sections -fdata-sections -c -o user/sh.o user/sh.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		--gc-sections -o user/sh.elf user/crt0.o user/sh.o $(USER_LIB_OBJ_NOI18N)
 

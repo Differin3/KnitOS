@@ -176,6 +176,11 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
+Version 0.10.0: Shell 2.0 — `if/elif/else/fi`, `for`, `while`, functions
+with `return`, positional parameters (`$0..`), `$#`, `export`/`env`/`unset`,
+`$(...)` and `$((...))`, `source`/`.`, path globbing, and real `envp`
+propagation across `exec`. The userland `sshkey` became an external utility
+to keep `sh.elf` inside the 32 KiB limit.
 Version 0.9.0: per-task `LANG` (inherited by fork/exec), shared EN/RU utility
 message catalog and UTF-8-aware line editing in the shell and local console.
 Version 0.8.1: TCP retransmit/window fixes, clean SSH session teardown and
