@@ -937,6 +937,10 @@ static int run_session(const char* initial_cmd) {
         sys_dup2(slave, 2);
         if (slave > 2) sys_close(slave);
         if (master > 2) sys_close(master);
+        /* The session shell must not keep the SSH transport socket open:
+           otherwise every child inherits it and a leaking descendant can
+           hold the connection in CLOSE_WAIT after the worker exits. */
+        if (g_fd > 2) sys_close(g_fd);
         if (g_shell_uid != 0) {
             sys_setgid(g_shell_gid);
             sys_setuid(g_shell_uid);
@@ -1028,11 +1032,12 @@ static int run_session(const char* initial_cmd) {
         struct buf cb; cb.p = e; cb.len = 0; cb.cap = sizeof(e);
         bw_u8(&cb, MSG_CHANNEL_CLOSE); bw_u32(&cb, g_chan); ssh_send(e, cb.len);
     }
-    /* Give the client a chance to answer CHANNEL_CLOSE: the relay child
-       reads it and exits by itself, so the TCP connection is closed in an
-       orderly way (no RST / "closed by remote host" on the client).
-       Only tear the relay down forcibly if the send side already failed. */
-    if (send_failed) sys_kill((int)relay, 0);
+    /* The status and CHANNEL_CLOSE are already queued on the socket. Do not
+       keep the worker blocked on the relay waiting for the client's closing
+       packet: a slow or vanished client would hold a MaxSessions slot after
+       the command has finished. Tear the relay down and let the worker exit
+       promptly; the socket is still owned by this worker for the final FIN. */
+    sys_kill((int)relay, 0);
     int st;
     sys_waitpid((int)relay, &st);
     /* Close the master side first: the shell may be blocked writing to it

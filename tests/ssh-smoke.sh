@@ -289,7 +289,9 @@ def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90, port=None):
     # A session occasionally stalls under QEMU TCG (socket/session cleanup),
     # independently of the command. Retry only genuine client timeouts; auth
     # failures and expected non-zero statuses still return immediately.
-    for attempt in range(3):
+    # Set SSH_TEST_RETRIES=1 to run without retries (stress mode).
+    attempts = int(os.environ.get("SSH_TEST_RETRIES", "3"))
+    for attempt in range(attempts):
         p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, env=ssh_env(askpass))
         try:
@@ -297,11 +299,11 @@ def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90, port=None):
         except subprocess.TimeoutExpired:
             p.kill()
             out, err = p.communicate()
-            if attempt < 2:
+            if attempt < attempts - 1:
                 time.sleep(2.0)
                 continue
             return 124, out, err
-        if p.returncode == 124 and attempt < 2:
+        if p.returncode == 124 and attempt < attempts - 1:
             time.sleep(2.0)
             continue
         return p.returncode, out, err

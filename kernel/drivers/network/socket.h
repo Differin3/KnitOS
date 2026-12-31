@@ -43,6 +43,12 @@ int socket_getsockname(int fd, struct sockaddr_in* addr);
 
 int socket_get_peer(int fd, uint32_t* ip, uint16_t* port);
 
+/* Drop stale tcp pointers when a TCP connection is retired. Without this a
+   socket that outlives its connection can call tcp_close() on a connection
+   slot that has already been reused by a newer session. */
+struct tcp_connection;
+void socket_detach_tcp(struct tcp_connection* conn);
+
 size_t socket_recv_available(int fd);
 
 int socket_recv_exact(int fd, void* buf, size_t need, int timeout_ms);

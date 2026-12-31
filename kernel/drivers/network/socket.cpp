@@ -404,6 +404,15 @@ int socket_unref(int fd) {
     return 0;
 }
 
+void socket_detach_tcp(struct tcp_connection* conn) {
+    if (!conn) return;
+    for (int i = 0; i < SOCKET_MAX; i++) {
+        if (!sockets[i].used) continue;
+        if (sockets[i].tcp == conn) sockets[i].tcp = 0;
+        if (sockets[i].listen_tcp == conn) sockets[i].listen_tcp = 0;
+    }
+}
+
 int socket_close_by_pid(int pid) {
     if (pid < 0) return 0;
     int n = 0;

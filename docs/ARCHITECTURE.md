@@ -176,6 +176,8 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
+Version 0.8.1: TCP retransmit/window fixes, clean SSH session teardown and
+stale-TCP-pointer detachment; the full SSH suite stays green.
 Version 0.8.0: scripting shell, Alt+Shift US/RU keyboard layout, per-session
 `LANG` in the shell, Russian help by default and the full 8 KiB help capture.
 Version 0.7.0: Cyrillic in the local console (Terminus 8×16, UTF-8 decoder,

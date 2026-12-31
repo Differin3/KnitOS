@@ -1,6 +1,7 @@
 #include "tcp_connection.h"
 #include "tcp.h"
 #include "drivers/timer/pit.h"
+#include "../socket.h"
 #include <stddef.h>
 
 static struct tcp_connection tcp_connections[TCP_MAX_CONNECTIONS];
@@ -50,7 +51,7 @@ struct tcp_connection* tcp_connection_create(uint32_t src_ip, uint16_t src_port,
             conn->rx_buffer_len = 0;
             conn->tx_buffer_len = 0;
             conn->retransmit_count = 0;
-            conn->cwnd = 1;  // Начинаем с 1 сегмента
+            conn->cwnd = conn->mss;  // Один сегмент в полёте
             conn->ssthresh = 65535;
             conn->in_slow_start = true;
             conn->last_activity = tcp_get_time();
@@ -108,7 +109,7 @@ struct tcp_connection* tcp_connection_alloc_listen(uint32_t src_ip, uint16_t por
             conn->rx_buffer_len = 0;
             conn->tx_buffer_len = 0;
             conn->retransmit_count = 0;
-            conn->cwnd = 1;
+            conn->cwnd = conn->mss;
             conn->ssthresh = 65535;
             conn->in_slow_start = true;
             conn->last_activity = tcp_get_time();
@@ -125,7 +126,8 @@ struct tcp_connection* tcp_connection_accept_pending(uint16_t local_port,
     for (int i = 0; i < TCP_MAX_CONNECTIONS; i++) {
         if (&tcp_connections[i] == listen_conn) continue;
         if (tcp_connections[i].valid &&
-            tcp_connections[i].state == TCP_ESTABLISHED &&
+            (tcp_connections[i].state == TCP_ESTABLISHED ||
+             tcp_connections[i].state == TCP_CLOSE_WAIT) &&
             tcp_connections[i].src_port == local_port &&
             tcp_connections[i].dest_ip != 0 &&
             tcp_connections[i].pending_accept) {
@@ -169,6 +171,7 @@ int tcp_connection_receive(struct tcp_connection* conn, void* buffer, size_t max
 // Закрыть соединение
 void tcp_connection_close(struct tcp_connection* conn) {
     if (!conn) return;
+    socket_detach_tcp(conn);
     conn->state = TCP_CLOSED;
     conn->valid = false;
 }
@@ -247,7 +250,12 @@ void tcp_process_timers() {
                     }
                     conn->retransmit_queue[j].timeout = tcp_get_time() + conn->retransmit_queue[j].rto;
                 } else {
-                    // Превышено количество попыток - закрываем соединение
+                    // Превышено количество попыток: сообщаем peer RST, иначе
+                    // клиент будет вечно ждать ответа на уже мёртвом соединении.
+                    tcp_send(conn->dest_ip, conn->src_port, conn->dest_port,
+                             conn->send_seq, conn->recv_seq,
+                             TCP_FLAG_RST | TCP_FLAG_ACK, conn->recv_window,
+                             NULL, 0);
                     tcp_connection_close(conn);
                 }
             }

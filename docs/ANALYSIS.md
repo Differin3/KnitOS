@@ -503,3 +503,30 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   `x86.img` — `89495a3a60380be0fa7cdf7d1400e7fe78aa7ae8da9715dde4680baf9131ae58`;
   `kernel.bin` — `c5bc4c4efe8a83939b51fe52ca543b89709f40333f5a529282081effdd167a0b`.
   На VM300 релиз не выкатывался из-за недоступности Proxmox.
+
+## Устойчивость SSH и TCP, 0.8.1 (2026-12-31)
+
+- TCP: `cwnd` стартует с MSS; `tcp_send_data` не отправляет сегменты сверх
+  очереди ретрансмиссии; при исчерпании попыток отправляется RST; закрытие
+  из `CLOSE_WAIT` отправляет FIN и переходит в `LAST_ACK`, а ACK в `LAST_ACK`
+  закрывает соединение; повторный SYN в `SYN_RECEIVED` заново отправляет
+  SYN-ACK.
+- SSH: shell-потомок закрывает унаследованный транспортный сокет; relay
+  завершается сразу после команды, поэтому слот `MaxSessions` освобождается
+  без ожидания клиента; при закрытии TCP-соединения сокеты отцепляются от
+  его слота (`socket_detach_tcp`), чтобы позднее закрытие старого сокета не
+  закрыло переиспользованный слот новой сессии.
+- Полный `ssh-smoke --skip-build` (auth, 8 быстрых сессий, sshkey, SFTP/SCP,
+  httpd, shell/coreutils/архивы, 70-секундная idle-сессия, параллельные
+  сессии, SSH-конфиг) — PASS с повторами по умолчанию. `SSH_TEST_RETRIES=1`
+  (без повторов) всё ещё изредка ловит таймаут под QEMU TCG — это помечено в
+  тесте и CHANGELOG.
+- `tools/check-docs.py` — PASS; `ci-smoke --skip-build` — PASS (включая
+  `autotest vga/keyboard/fs`); `install-smoke --skip-build` — PASS;
+  `make release` — PASS.
+- Артефакты: `dist/knitos-0.8.1-x86.iso` SHA-256
+  `9647442c4be043f4a35b563dd467640fed184cd0c5399f2b1b9d5850a76b122b`;
+  `x86.img` — `051f633c8620d3e3f66514fe0ee48b711dd1215de01541bb4bd324673de7c54e`;
+  `kernel.bin` — `9b98aec8843452a0344c56167802b82599cbfd92ac106d75dab49a90280e9928`;
+  `user.img` — `734ef33caf8f6d40c1c2858b427cd687fb80d01a12932f3f8537aeb55a4a6423`.
+  VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.

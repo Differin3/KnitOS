@@ -245,6 +245,14 @@ void tcp_handle_packet(uint32_t src_ip, uint32_t dest_ip,
         } else if (!conn && !listen_conn) {
             log_fmt3(LOG_INFO, "tcp", "syn no listen", "sport", (uint32_t)src_port,
                      "dport", (uint32_t)dest_port, "flags", (uint32_t)tcp_hdr.flags);
+        } else if (conn && conn->state == TCP_SYN_RECEIVED) {
+            /* Client retransmitted SYN because our SYN-ACK was lost: send it
+               again instead of ignoring the duplicate and stalling forever. */
+            conn->recv_seq = seq_num + 1;
+            tcp_send(src_ip, dest_port, src_port,
+                     conn->send_seq - 1, conn->recv_seq,
+                     TCP_FLAG_SYN | TCP_FLAG_ACK, conn->recv_window,
+                     NULL, 0);
         } else if (conn && conn->state == TCP_SYN_SENT) {
             // Ответ на наш SYN
             conn->state = TCP_ESTABLISHED;
@@ -266,6 +274,9 @@ void tcp_handle_packet(uint32_t src_ip, uint32_t dest_ip,
             }
             if (conn->state == TCP_FIN_WAIT_1 && ack_num == conn->send_seq) {
                 conn->state = TCP_FIN_WAIT_2;
+            }
+            if (conn->state == TCP_LAST_ACK && ack_num == conn->send_seq) {
+                conn->state = TCP_CLOSED;
             }
             
             // Обновляем send_una
@@ -442,6 +453,9 @@ int tcp_send_data(struct tcp_connection* conn, const void* data, size_t len) {
     // Отправляем данные по частям (MSS)
     size_t sent = 0;
     while (sent < len) {
+        /* Every unacknowledged segment must fit in the retransmit queue;
+           sending beyond it creates bytes that can never be retransmitted. */
+        if (conn->retransmit_count >= TCP_MAX_RETRANSMIT) break;
         size_t to_send = (len - sent > conn->mss) ? conn->mss : (len - sent);
         
         // Flow control: проверяем окно получателя
@@ -473,18 +487,7 @@ int tcp_send_data(struct tcp_connection* conn, const void* data, size_t len) {
         
         conn->send_seq += to_send;
         sent += to_send;
-        
-        // Congestion control: увеличиваем окно
-        if (conn->in_slow_start) {
-            // Slow start: удваиваем окно при каждом ACK
-            conn->cwnd += to_send;
-            if (conn->cwnd >= conn->ssthresh) {
-                conn->in_slow_start = false;
-            }
-        } else {
-            // Congestion avoidance: линейное увеличение
-            conn->cwnd += (to_send * to_send) / conn->cwnd + 1;
-        }
+        /* cwnd grows on ACK (see the ACK branch above), not on send. */
     }
     
     return sent;
@@ -500,13 +503,15 @@ int tcp_recv_data(struct tcp_connection* conn, void* buffer, size_t max_len) {
 void tcp_close(struct tcp_connection* conn) {
     if (!conn) return;
 
-    if (conn->state == TCP_ESTABLISHED) {
+    if (conn->state == TCP_ESTABLISHED || conn->state == TCP_CLOSE_WAIT) {
+        /* The peer may already have sent FIN (CLOSE_WAIT). In that case we
+           still owe it our FIN before the socket can disappear. */
         tcp_send(conn->dest_ip, conn->src_port, conn->dest_port,
                 conn->send_seq, conn->recv_seq,
                 TCP_FLAG_FIN | TCP_FLAG_ACK, conn->recv_window,
                 NULL, 0);
 
-        conn->state = TCP_FIN_WAIT_1;
+        conn->state = (conn->state == TCP_CLOSE_WAIT) ? TCP_LAST_ACK : TCP_FIN_WAIT_1;
         conn->send_seq++;
 
         for (int i = 0; i < 50; i++) {
