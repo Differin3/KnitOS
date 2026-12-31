@@ -1,5 +1,11 @@
 // libk: printf subset (write to fd 1) + helpers.
 #include "libk.h"
+#ifndef U_NO_I18N
+#include "catalog.h"
+#define U_FMT(f) u_translate_fmt(f)
+#else
+#define U_FMT(f) (f)
+#endif
 
 int putchar(int c) {
     char ch = (char)c;
@@ -87,7 +93,7 @@ int printf(const char* fmt, ...) {
     struct sink s = { 0, 0, 0 };
     __builtin_va_list ap;
     __builtin_va_start(ap, fmt);
-    int n = vfmt(&s, fmt, ap);
+    int n = vfmt(&s, U_FMT(fmt), ap);
     __builtin_va_end(ap);
     return n;
 }
@@ -96,7 +102,7 @@ int snprintf(char* buf, size_t cap, const char* fmt, ...) {
     struct sink s = { buf, cap, 0 };
     __builtin_va_list ap;
     __builtin_va_start(ap, fmt);
-    int n = vfmt(&s, fmt, ap);
+    int n = vfmt(&s, U_FMT(fmt), ap);
     __builtin_va_end(ap);
     if (cap > 0) {
         size_t term = s.len < cap ? s.len : cap - 1;

@@ -945,12 +945,33 @@ fallback:
     out[cap - 1] = 0;
 }
 
+static int utf8_prev_col(const char* b, int p) {
+    if (p <= 0) return 0;
+    p--;
+    while (p > 0 && ((unsigned char)b[p] & 0xC0) == 0x80) p--;
+    return p;
+}
+
+static int utf8_next_col(const char* b, int len, int p) {
+    if (p >= len) return len;
+    p++;
+    while (p < len && ((unsigned char)b[p] & 0xC0) == 0x80) p++;
+    return p;
+}
+
+static int utf8_cols(const char* b, int n) {
+    int c = 0;
+    for (int i = 0; i < n; i++)
+        if (((unsigned char)b[i] & 0xC0) != 0x80) c++;
+    return c;
+}
+
 static void redraw(const char* prompt, const char* buf, int len, int pos) {
     emit("\r");
     emit(prompt);
     if (len > 0) sys_write(1, buf, (unsigned long)len);
     emit("\x1b[K");
-    int back = len - pos;
+    int back = utf8_cols(buf + pos, len - pos);
     if (back > 0) {
         char esc[16];
         int k = 0;
@@ -1045,8 +1066,10 @@ static int read_line_edited(char* buf, int cap, const char* prompt) {
 
         if (c == 0x7f || c == 0x08) {
             if (pos > 0) {
-                for (int i = pos - 1; i < len - 1; i++) buf[i] = buf[i + 1];
-                len--; pos--; buf[len] = 0;
+                int start = utf8_prev_col(buf, pos);
+                int n = pos - start;
+                for (int i = start; i < len - n; i++) buf[i] = buf[i + n];
+                len -= n; pos = start; buf[len] = 0;
                 redraw(prompt, buf, len, pos);
             }
             continue;
@@ -1074,9 +1097,9 @@ static int read_line_edited(char* buf, int cap, const char* prompt) {
                     len = pos = (int)strlen(buf);
                     redraw(prompt, buf, len, pos);
                 } else if (b == 'C') {
-                    if (pos < len) { pos++; redraw(prompt, buf, len, pos); }
+                    if (pos < len) { pos = utf8_next_col(buf, len, pos); redraw(prompt, buf, len, pos); }
                 } else if (b == 'D') {
-                    if (pos > 0) { pos--; redraw(prompt, buf, len, pos); }
+                    if (pos > 0) { pos = utf8_prev_col(buf, pos); redraw(prompt, buf, len, pos); }
                 } else if (b == 'H') {
                     pos = 0; redraw(prompt, buf, len, pos);
                 } else if (b == 'F') {
@@ -1084,8 +1107,10 @@ static int read_line_edited(char* buf, int cap, const char* prompt) {
                 } else if (b == '3') {
                     char t; sys_read(0, &t, 1);   /* Delete: ESC [ 3 ~ */
                     if (pos < len) {
-                        for (int i = pos; i < len - 1; i++) buf[i] = buf[i + 1];
-                        len--; buf[len] = 0;
+                        int end = utf8_next_col(buf, len, pos);
+                        int n = end - pos;
+                        for (int i = pos; i < len - n; i++) buf[i] = buf[i + n];
+                        len -= n; buf[len] = 0;
                         redraw(prompt, buf, len, pos);
                     }
                 }
@@ -1096,8 +1121,10 @@ static int read_line_edited(char* buf, int cap, const char* prompt) {
         if (c == 0x04) {
             if (len == 0) { emit("\n"); return -2; }
             if (pos < len) {
-                for (int i = pos; i < len - 1; i++) buf[i] = buf[i + 1];
-                len--; buf[len] = 0;
+                int end = utf8_next_col(buf, len, pos);
+                int n = end - pos;
+                for (int i = pos; i < len - n; i++) buf[i] = buf[i + n];
+                len -= n; buf[len] = 0;
                 redraw(prompt, buf, len, pos);
             }
             continue;
@@ -1250,6 +1277,9 @@ static int run_pipeline(char** av) {
 }
 
 static int execute_segment(char** raw, int nraw) {
+    /* Propagate the session language to userland utilities. They read the
+       kernel task field (SYS_GETLANG), which fork/exec inherit. */
+    sys_setlang(sh_locale_ru());
     int pos = 0;
     int argc = 0;
     for (int i = 0; i < nraw && argc < AMAX; i++) {

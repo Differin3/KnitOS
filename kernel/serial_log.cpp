@@ -308,7 +308,11 @@ char serial_poll_char(void) {
     }
 
     if (b == 127 || b == 8) return '\b';
-    if (b == '\n' || b == '\t' || (b >= 32 && b < 127)) {
+    /* Pass UTF-8 bytes through too (serial console input). 0xE0..0xF5 is
+       reserved for the internal KEY_* codes, so accept 2-byte UTF-8 leads
+       and continuation bytes, which covers Cyrillic and Latin-1 text. */
+    if (b == '\n' || b == '\t' || (b >= 32 && b < 127) ||
+        (b >= 0x80 && b <= 0xDF)) {
         return (char)b;
     }
     return 0;

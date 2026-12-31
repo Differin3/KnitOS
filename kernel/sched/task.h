@@ -68,7 +68,11 @@ struct task {
     uint32_t kstack_top;  /* kernel stack top (TSS.esp0) */
     uint16_t uid;         /* user id (0 = root) */
     uint16_t gid;         /* primary group id */
+    uint8_t lang_ru;      /* per-task message language: 1 = Russian */
 };
+
+int task_get_lang(void);
+void task_set_lang(int ru);
 
 void sched_init(void);
 bool sched_ready(void);

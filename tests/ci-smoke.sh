@@ -163,6 +163,9 @@ def main():
     check("version\n", "KnitOS", 30, "shell: version")
     check("help\n", "Команды", 30, "shell: help")
     check("ls /\n", "etc", 30, "shell: ls /")
+    # Local console line editor works on whole UTF-8 code points.
+    check("versionП\x7f\n", "KnitOS", 30, "UTF-8 backspace deletes whole character")
+    check("versionП\x1b[D\x1b[3~\n", "KnitOS", 30, "UTF-8 left/delete in line editor")
 
     # ---- in-guest autotests ----
     check("autotest vga\n", "[AUTOTEST] vga ok", 60, "autotest vga")

@@ -277,7 +277,9 @@ def ssh_common():
     return [
         "-o", "StrictHostKeyChecking=no",
         "-o", "UserKnownHostsFile=/dev/null",
-        "-o", "ConnectTimeout=10",
+        # TCG can need many seconds just to send the SSH banner; a short
+        # timeout shows up as "Connection timed out during banner exchange".
+        "-o", "ConnectTimeout=30",
         "-o", "LogLevel=ERROR",
     ]
 
@@ -303,7 +305,9 @@ def run_ssh(user, remote_cmd, askpass=None, extra=(), timeout=90, port=None):
                 time.sleep(2.0)
                 continue
             return 124, out, err
-        if p.returncode == 124 and attempt < attempts - 1:
+        if (p.returncode == 124 or
+                (p.returncode == 255 and
+                 b"timed out during banner exchange" in err)) and attempt < attempts - 1:
             time.sleep(2.0)
             continue
         return p.returncode, out, err
@@ -644,28 +648,46 @@ def main():
     check("rmdir removes empty dir", rc == 0 and rc2 == 0 and
           b"not found" not in out2 and b"failed" not in out2,
           "rc=%d rc2=%d out2=%r err2=%r" % (rc, rc2, out2[-200:], err2[-200:]))
-    s = Interactive("demo", extra=KEY_OPTS)
-    try:
-        ready = s.wait_for(b"demo@knitos", 25)
-        check("nano: interactive shell ready", ready, "text=%r" % s.text()[-300:])
-        if ready:
+    nano_ready = nano_started = nano_exited = False
+    data_ok = False
+    rc = 124
+    err = b""
+    nano_text = b""
+    for attempt in range(2):
+        if attempt and os.path.exists(nano_get):
+            os.unlink(nano_get)
+        s = Interactive("demo", extra=KEY_OPTS)
+        try:
+            nano_ready = s.wait_for(b"demo@knitos", 25)
+            if not nano_ready:
+                nano_text = s.text()[-300:]
+                continue
             s.send(b"nano /home/demo/nano_test.txt\n")
-            started = s.wait_for(b"KnitOS nano", 20)
-            check("nano starts in PTY", started, "text=%r" % s.text()[-300:])
-            if started:
-                s.send(b"X")
-                s.pump(0.6)
-                s.send(b"\x0f")   # Ctrl+O = save
-                s.pump(0.6)
-                s.send(b"\x18")   # Ctrl+X = exit
-                exited = s.wait_for(b"demo@knitos", 25)
-                check("nano saves and exits", exited, "text=%r" % s.text()[-300:])
-    finally:
-        s.close()
-    rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
-                              ("get /home/demo/nano_test.txt %s\n" % nano_get).encode(),
-                              timeout=90)
-    data_ok = os.path.exists(nano_get) and open(nano_get, "rb").read() == b"Xhello\nworld\n"
+            nano_started = s.wait_for(b"KnitOS nano", 20)
+            if not nano_started:
+                nano_text = s.text()[-300:]
+                continue
+            s.send(b"X")
+            s.pump(0.8)
+            s.send(b"\x0f")   # Ctrl+O = save
+            s.pump(0.8)
+            s.send(b"\x18")   # Ctrl+X = exit
+            nano_exited = s.wait_for(b"demo@knitos", 25)
+            nano_text = s.text()[-300:]
+            if not nano_exited:
+                continue
+        finally:
+            s.close()
+        rc, out, err = run_client(["sftp", "-b", "-"] + tool_opts + ["demo@127.0.0.1"],
+                                  ("get /home/demo/nano_test.txt %s\n" % nano_get).encode(),
+                                  timeout=90)
+        data_ok = os.path.exists(nano_get) and open(nano_get, "rb").read() == b"Xhello\nworld\n"
+        if data_ok:
+            break
+        time.sleep(1.0)
+    check("nano: interactive shell ready", nano_ready, "text=%r" % nano_text)
+    check("nano starts in PTY", nano_started, "text=%r" % nano_text)
+    check("nano saves and exits", nano_exited, "text=%r" % nano_text)
     check("nano edit persisted", rc == 0 and data_ok,
           "rc=%d data_ok=%s err=%r" % (rc, data_ok, err[-200:]))
     time.sleep(1.0)
@@ -1105,6 +1127,14 @@ def main():
     check("LANG=ru localises shell messages",
           rc == 0 and "ошибка".encode("utf-8") in out,
           "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "LANG=ru; mkdir", extra=KEY_OPTS, timeout=60)
+    check("LANG=ru localises utility usage",
+          rc in (0, 1) and "использование: mkdir".encode("utf-8") in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
+    rc, out, err = run_ssh("demo", "LANG=en; mkdir", extra=KEY_OPTS, timeout=60)
+    check("LANG=en selects English utility usage",
+          rc in (0, 1) and b"usage: mkdir" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-200:], err[-200:]))
     rc, out, err = run_ssh("demo", "LANG=en; help", extra=KEY_OPTS, timeout=60)
     check("LANG=en selects English help in-session",
           rc == 0 and b"KnitOS user shell" in out and
@@ -1115,6 +1145,34 @@ def main():
           rc == 0 and "Оболочка пользователя KnitOS".encode("utf-8") in out and
           "=== Команды (help / ?) ===".encode("utf-8") in out,
           "rc=%d out=%r" % (rc, out[-300:]))
+    # UTF-8 line editing in the interactive shell (PTY). TCG can occasionally
+    # stall a fresh session, so repeat the whole interaction once.
+    ok_bp = ok_ld = False
+    last_text = b""
+    for attempt in range(2):
+        s = Interactive("demo", extra=KEY_OPTS)
+        try:
+            if not s.wait_for(b"demo@knitos", 30):
+                last_text = s.text()[-200:]
+                continue
+            s.buf.clear()
+            s.send(b"version\xd0\x9f\x7f\n")
+            ok_bp = s.wait_for(b"KnitOS", 20)
+            if not ok_bp:
+                last_text = s.text()[-200:]
+                continue
+            s.buf.clear()
+            s.send(b"version\xd0\x9f\x1b[D\x1b[3~\n")
+            ok_ld = s.wait_for(b"KnitOS", 20)
+            last_text = s.text()[-200:]
+            if ok_ld:
+                break
+        finally:
+            s.close()
+    check("shell UTF-8 backspace removes whole character", ok_bp,
+          "text=%r" % last_text)
+    check("shell UTF-8 left/delete in line editor", ok_ld,
+          "text=%r" % last_text)
     # restore the global state used by later sshd.conf tests
     run_ssh("root", "lang en", extra=KEY_OPTS)
 

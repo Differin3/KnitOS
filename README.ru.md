@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.8.1-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.9.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -40,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.8.1 (dev-disk-AHCI-PCI)
+KnitOS 0.9.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -196,7 +196,7 @@ BIOS-загрузочный образ диска:
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.8.1-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.9.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```

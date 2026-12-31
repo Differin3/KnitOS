@@ -73,6 +73,8 @@ typedef long ssize_t;
 #define SYS_READ_NB     59
 #define SYS_SYMLINK     60
 #define SYS_READLINK    61
+#define SYS_GETLANG     62
+#define SYS_SETLANG     63
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {
@@ -325,6 +327,10 @@ static inline long sys_chdir(const char* path) {
 static inline long sys_sleep(unsigned long ms) {
     return syscall2(SYS_SLEEP, (uint32_t)ms);
 }
+
+/* ---- язык сообщений задачи ---- */
+static inline long sys_getlang(void) { return syscall1(SYS_GETLANG); }
+static inline long sys_setlang(int ru) { return syscall2(SYS_SETLANG, (uint32_t)(ru ? 1 : 0)); }
 
 /* ---- сокеты ---- */
 static inline long sys_socket(int domain, int type, int protocol) {

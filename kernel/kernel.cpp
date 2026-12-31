@@ -4603,6 +4603,25 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             terminal_put_at(prompt_row, i, ' ', colr);
     };
 
+    auto k_utf8_prev = [](const char* b, size_t p) -> size_t {
+        if (p == 0) return 0;
+        p--;
+        while (p > 0 && ((unsigned char)b[p] & 0xC0) == 0x80) p--;
+        return p;
+    };
+    auto k_utf8_next = [](const char* b, size_t len, size_t p) -> size_t {
+        if (p >= len) return len;
+        p++;
+        while (p < len && ((unsigned char)b[p] & 0xC0) == 0x80) p++;
+        return p;
+    };
+    auto k_utf8_cols = [](const char* b, size_t n) -> size_t {
+        size_t c = 0;
+        for (size_t i = 0; i < n; i++)
+            if (((unsigned char)b[i] & 0xC0) != 0x80) c++;
+        return c;
+    };
+
     auto set_input_line = [&](const char* text, size_t new_len) {
         if (terminal_in_scrollback()) terminal_leave_scrollback();
         clear_prompt_row();
@@ -4617,7 +4636,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
         cur_pos = line_len;
         tab_last_line_len = (size_t)-1;
         tab_cycle_idx = -1;
-        terminal_set_cursor(prompt_row, prompt_col + cur_pos);
+        terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, cur_pos));
     };
 
     auto history_up = [&]() {
@@ -4657,7 +4676,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
         for (size_t i = 0; i < line_len; i++) {
             terminal_putchar(line[i]);
         }
-        terminal_set_cursor(prompt_row, prompt_col + cur_pos);
+        terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, cur_pos));
     };
 
     auto tab_show_matches = [&](int match_count, const char** matches) {
@@ -4680,7 +4699,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
         for (size_t i = 0; i < line_len; i++) {
             terminal_putchar(line[i]);
         }
-        terminal_set_cursor(prompt_row, prompt_col + cur_pos);
+        terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, cur_pos));
     };
 
     auto tab_complete = [&]() {
@@ -5032,15 +5051,21 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             } else if (uc == KEY_DOWN) {
                 history_down();
             } else if (uc == KEY_LEFT) {
-                if (cur_pos > 0) { cur_pos--; terminal_set_cursor(prompt_row, prompt_col + cur_pos); }
+                if (cur_pos > 0) {
+                    cur_pos = k_utf8_prev(line, cur_pos);
+                    terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, cur_pos));
+                }
             } else if (uc == KEY_RIGHT) {
-                if (cur_pos < line_len) { cur_pos++; terminal_set_cursor(prompt_row, prompt_col + cur_pos); }
+                if (cur_pos < line_len) {
+                    cur_pos = k_utf8_next(line, line_len, cur_pos);
+                    terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, cur_pos));
+                }
             } else if (uc == KEY_HOME) {
                 cur_pos = 0;
                 terminal_set_cursor(prompt_row, prompt_col);
             } else if (uc == KEY_END) {
                 cur_pos = line_len;
-                terminal_set_cursor(prompt_row, prompt_col + line_len);
+                terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, line_len));
             } else if (uc == KEY_INSERT || (uc >= KEY_F1 && uc <= KEY_F12)) {
                 /* unused in line editor */
             } else if (uc == KEY_PGUP) {
@@ -5084,7 +5109,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
             } else if (c == 5) {
                 /* Ctrl+E: переместить курсор в конец строки */
                 cur_pos = line_len;
-                terminal_set_cursor(prompt_row, prompt_col + line_len);
+                terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, line_len));
             } else if (c == '\n' || c == '\r') {
                 line[line_len] = 0;
                 if (line_len > 0) history_push(line, line_len);
@@ -5097,11 +5122,13 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
                 if (cur_pos > 0) {
                     if (terminal_in_scrollback()) terminal_leave_scrollback();
                     bool mid = (cur_pos < line_len);
-                    for (size_t i = cur_pos - 1; i + 1 < line_len; i++) line[i] = line[i + 1];
-                    line_len--;
-                    cur_pos--;
+                    size_t start = k_utf8_prev(line, cur_pos);
+                    size_t n = cur_pos - start;
+                    for (size_t i = start; i + n < line_len; i++) line[i] = line[i + n];
+                    line_len -= n;
+                    cur_pos = start;
                     if (!mid) {
-                        size_t col = prompt_col + line_len;
+                        size_t col = prompt_col + k_utf8_cols(line, line_len);
                         terminal_put_at(prompt_row, col, ' ', terminal_getcolor());
                         terminal_set_cursor(prompt_row, col);
                         log_mirror_char('\b');
@@ -5118,8 +5145,10 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
                 /* Delete: удаляет символ ПОД курсором (вперёд), курсор не сдвигаем. */
                 if (cur_pos < line_len) {
                     if (terminal_in_scrollback()) terminal_leave_scrollback();
-                    for (size_t i = cur_pos; i + 1 < line_len; i++) line[i] = line[i + 1];
-                    line_len--;
+                    size_t end = k_utf8_next(line, line_len, cur_pos);
+                    size_t n = end - cur_pos;
+                    for (size_t i = cur_pos; i + n < line_len; i++) line[i] = line[i + n];
+                    line_len -= n;
                     redraw_input_line();
                     tab_last_line_len = (size_t)-1;
                     tab_cycle_idx = -1;
@@ -5143,7 +5172,7 @@ extern "C" void kernel_main(uint32_t multiboot_info) {
                     line_len++;
                     cur_pos++;
                     if (!mid) {
-                        terminal_set_cursor(prompt_row, prompt_col + line_len - 1);
+                        terminal_set_cursor(prompt_row, prompt_col + k_utf8_cols(line, line_len));
                         terminal_putchar(c);
                     } else {
                         redraw_input_line();

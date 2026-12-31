@@ -176,6 +176,8 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
+Version 0.9.0: per-task `LANG` (inherited by fork/exec), shared EN/RU utility
+message catalog and UTF-8-aware line editing in the shell and local console.
 Version 0.8.1: TCP retransmit/window fixes, clean SSH session teardown and
 stale-TCP-pointer detachment; the full SSH suite stays green.
 Version 0.8.0: scripting shell, Alt+Shift US/RU keyboard layout, per-session
@@ -184,7 +186,7 @@ Version 0.7.0: Cyrillic in the local console (Terminus 8×16, UTF-8 decoder,
 framebuffer and VGA plane 2), `/etc/locale` + `lang` language selection.
 Version 0.6.0 delivered the documentation foundation and the utilities
 `find`/`ln`/`readlink`/`cut`/`tr`/`xxd`/`seq`/`basename`/`dirname`. Next:
-Russian messages/usage in external utilities, UTF-8 local line editing, Lua.
+Shell 2.0 (control flow, functions, environment), then Lua 5.4 integration.
 
 ## 10. Where to look next
 

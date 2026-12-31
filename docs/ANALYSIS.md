@@ -530,3 +530,32 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   `kernel.bin` — `9b98aec8843452a0344c56167802b82599cbfd92ac106d75dab49a90280e9928`;
   `user.img` — `734ef33caf8f6d40c1c2858b427cd687fb80d01a12932f3f8537aeb55a4a6423`.
   VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.
+
+## Русский runtime для утилит и UTF-8-редактирование, 0.9.0 (2026-12-31)
+
+- `task.lang_ru` — язык сообщений на задачу; наследуется при `fork`/`exec`.
+  Добавлены `SYS_GETLANG (62)` и `SYS_SETLANG (63)`. Shell перед каждым внешним
+  сегментом вызывает `sys_setlang(sh_locale_ru())`, поэтому `LANG=ru|en`,
+  `lang ru|en` и `/etc/locale` одинаково видны shell и утилитам.
+- `user/lib/catalog.h` — общий каталог EN/RU для usage и ошибок внешних
+  утилит. `printf`/`snprintf` переводят **шаблон формата**, поэтому имена
+  файлов и прочие аргументы не переписываются. Shell и `sshd` линкуются с
+  `stdio_noi18n.o`, чтобы их ELF остались в пределах 32 КиБ
+  (`sh.elf` 25820, `sshd.elf` 31084 байта).
+- UTF-8-редактирование: в `sh.c` и локальной консоли ядра Backspace/Delete
+  удаляют целый кодпоинт, стрелки/Home/End двигаются по кодпоинтам,
+  перерисовка считает колонки по символам. Serial-консоль пропускает
+  2-байтные UTF-8 байты (`0x80..0xDF`), так что кириллица вводится и по
+  последовательному порту.
+- Проверено: `ci-smoke --skip-build` — PASS (включая новые проверки
+  UTF-8 Backspace/Delete в локальной строке); `ssh-smoke --skip-build` —
+  все проверки PASS, включая `LANG=ru|en` в usage утилит и UTF-8-редактирование
+  в интерактивном shell; `install-smoke --skip-build` — PASS;
+  `check-docs.py` — PASS; `make release` — PASS. В SSH-тесте добавлен повтор
+  при таймауте обмена баннерами под QEMU TCG.
+- Артефакты: `dist/knitos-0.9.0-x86.iso` SHA-256
+  `b69402b0b5781e1bee09bd91266660b0122a00e0cb198bac30fa92acc0fb74de`;
+  `x86.img` — `619fd452fed082a6f33eeef11204cbfc7092ca08cc0ff9587b9ce279cae569ca`;
+  `kernel.bin` — `d52ce77c6f41d80b987b7bcac9f6cc50eb4c05a5eb73317090f2b85f2ab4a433`;
+  `user.img` — `59cea2ba9678047c70d1f0631d20ebd77f2a222f3d772edaad15c22d4c53abb6`.
+  VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.

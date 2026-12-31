@@ -242,6 +242,7 @@ int task_spawn_user_uid(const uint8_t* elf_img, size_t elf_len, const char* name
     t->kstack_top = (uint32_t)(kstack + TASK_STACK_SIZE);
     t->uid = uid;
     t->gid = uid;
+    t->lang_ru = 0;
     task_copy_name(t->name, name ? name : "user");
     if (g_current) task_copy_str(t->cwd, TASK_CWD_MAX, g_current->cwd);
     else {
@@ -434,6 +435,7 @@ static void task_slot_clear(struct task* t) {
     t->cr3 = 0;
     t->is_user = false;
     t->uid = 0;
+    t->lang_ru = 0;
     t->stack_slot = -1;
     task_fds_clear(t);
 }
@@ -562,6 +564,7 @@ int task_fork_user(void) {
     t->kstack_top = (uint32_t)(kstack + TASK_STACK_SIZE);
     t->uid = parent->uid;
     t->gid = parent->gid;
+    t->lang_ru = parent->lang_ru;
     task_copy_name(t->name, parent->name);
     task_copy_str(t->cwd, TASK_CWD_MAX, parent->cwd);
     for (int i = 0; i < TASK_FD_MAX; i++) {
@@ -687,6 +690,7 @@ void sched_init(void) {
     boot->cr3 = 0;
     boot->is_user = false;
     boot->uid = 0;
+    boot->lang_ru = 0;
     task_fds_clear(boot);
 
     g_current = boot;
@@ -769,6 +773,7 @@ int task_fork(task_entry_fn entry, void* arg, const char* name) {
         t->cr3 = 0;
     t->is_user = g_current->is_user;
     t->uid = g_current->uid;
+    t->lang_ru = g_current->lang_ru;
     task_copy_name(t->name, name ? name : "child");
     task_copy_str(t->cwd, TASK_CWD_MAX, g_current->cwd);
     task_fds_copy(t, g_current);
@@ -896,6 +901,14 @@ int task_setuid_pid(int pid, uint16_t uid) {
     if (!t) return -1;
     t->uid = uid;
     return 0;
+}
+
+int task_get_lang(void) {
+    return (g_current && g_current->lang_ru) ? 1 : 0;
+}
+
+void task_set_lang(int ru) {
+    if (g_current) g_current->lang_ru = ru ? 1 : 0;
 }
 
 int task_getuid_pid(int pid) {

@@ -537,6 +537,11 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             return task_getuid();
         case SYS_SETUID:
             return task_setuid((uint16_t)args->arg1);
+        case SYS_GETLANG:
+            return task_get_lang();
+        case SYS_SETLANG:
+            task_set_lang((int)args->arg1);
+            return 0;
         case SYS_GETGID:
             return task_getgid();
         case SYS_SETGID:

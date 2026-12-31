@@ -64,6 +64,10 @@
   - args: `int fds[2]` (fds[0]=чтение, fds[1]=запись).
 - `SYS_DUP2 (40)` — дублировать fd.
 - `SYS_GETPID (41)`, `SYS_GETPPID (46)`, `SYS_GETGID (44)`, `SYS_SETGID (45)`.
+- `SYS_GETLANG (62)` — вернуть язык сообщений задачи: 0 (`en`) или 1 (`ru`);
+  поле наследуется через `fork`/`exec`. `SYS_SETLANG (63)` — arg `0|1`,
+  установить язык текущей задачи (shell синхронизирует его из `LANG`/
+  `/etc/locale` перед запуском внешних утилит).
 - `SYS_EXECVE (43)` — заменить образ: args `path`, `char* argv[]`.
 
 ### PTY (M2)

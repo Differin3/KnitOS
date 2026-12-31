@@ -206,8 +206,15 @@ user/lib/string.o: user/lib/string.c user/lib/libk.h
 user/lib/stdlib.o: user/lib/stdlib.c user/lib/libk.h
 	$(CC) $(USER_CFLAGS) -c -o user/lib/stdlib.o user/lib/stdlib.c
 
-user/lib/stdio.o: user/lib/stdio.c user/lib/libk.h
+user/lib/stdio.o: user/lib/stdio.c user/lib/libk.h user/lib/catalog.h
 	$(CC) $(USER_CFLAGS) -c -o user/lib/stdio.o user/lib/stdio.c
+
+# Shell and sshd have their own localized strings; excluding the catalog keeps
+# both ELFs comfortably below the 32 KiB user-image limit.
+user/lib/stdio_noi18n.o: user/lib/stdio.c user/lib/libk.h
+	$(CC) $(USER_CFLAGS) -DU_NO_I18N -c -o user/lib/stdio_noi18n.o user/lib/stdio.c
+
+USER_LIB_OBJ_NOI18N = user/lib/string.o user/lib/stdlib.o user/lib/stdio_noi18n.o user/lib/crypto.o
 
 user/lib/crypto.o: user/lib/crypto.c user/lib/libk.h user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/lib/crypto.o user/lib/crypto.c
@@ -230,17 +237,17 @@ user/httpd.elf: user/httpd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/sysca
 user/sh.elf: user/sh.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -Os -ffunction-sections -fdata-sections -c -o user/sh.o user/sh.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
-		--gc-sections -o user/sh.elf user/crt0.o user/sh.o $(USER_LIB_OBJ)
+		--gc-sections -o user/sh.elf user/crt0.o user/sh.o $(USER_LIB_OBJ_NOI18N)
 
 user/ksshd.elf: user/ksshd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/ksshd.o user/ksshd.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/ksshd.elf user/crt0.o user/ksshd.o $(USER_LIB_OBJ)
 
-user/sshd.elf: user/sshd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
+user/sshd.elf: user/sshd.c user/crt0.o $(USER_LIB_OBJ_NOI18N) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/sshd.o user/sshd.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
-		-o user/sshd.elf user/crt0.o user/sshd.o $(USER_LIB_OBJ)
+		-o user/sshd.elf user/crt0.o user/sshd.o $(USER_LIB_OBJ_NOI18N)
 
 user/sftp-server.elf: user/sftp-server.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/sftp-server.o user/sftp-server.c

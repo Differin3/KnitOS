@@ -3,6 +3,7 @@
 #define USER_LIB_UTIL_H
 
 #include "lib/libk.h"
+#include "lib/catalog.h"
 
 static inline int u_write_all(int fd, const void* buf, size_t n) {
     const char* p = (const char*)buf;
