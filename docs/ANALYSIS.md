@@ -622,3 +622,29 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   `kernel.bin` — `673cfb32455b494bc1e2bb8487080f56d655cc6e597e863e1e48ba60c9f5a23c`;
   `user.img` — `e0dc8edc95d09de14e63f6a8258d7024eaaa512b3ea690afed6cf746449ecde6`.
   VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.
+
+## Прикладной слой 0.12.0 — пакеты, конфигурация, сервисы (2026-12-31)
+
+- `pkg` (`user/pkg.c`, 20 844 байт): локальный репозиторий `/pkg/repo`
+  (`index` = `name version sha256 description`, пакет = `NAME.pkg`), установка
+  в `/usr/bin/NAME.elf`, база `/pkg/installed`. Команды `list`, `installed`,
+  `info`, `install`, `remove`, `update`, `verify`. SHA-256 считается через
+  `kc_sha256` по всему бинарному содержимому; при несовпадении установка
+  отклоняется. Имена валидируются (`[A-Za-z0-9_.+-]`, без `..`).
+- `config` (`user/config.c`, 16 384 байт): `get/set/unset/list` для файлов
+  `KEY=VALUE`, сохраняет комментарии и порядок строк.
+- `systemctl` (`user/systemctl.c`, 14 036 байт): пользовательская обёртка
+  над `SYS_KCMD` для `list/start/stop/restart/enable/disable`.
+- Все три ELF включены в `user.img`; документация — `docs/APP_LAYER.md`.
+- Тесты: новый блок `ssh-smoke` «package manager, config, services»:
+  `hello2.pkg` (sha256/verify/install/run/info/remove), `config set/get/
+  unset/list`, `systemctl list`. Первый прогон упал на случайном SSH
+  banner-timeout (TCG), после добавления повтора блока — PASS.
+- Проверено: `ssh-smoke --skip-build` — все проверки PASS; `ci-smoke` PASS;
+  `install-smoke` PASS; `check-docs` PASS; `make release` PASS.
+- Артефакты: `dist/knitos-0.12.0-x86.iso` SHA-256
+  `1289034f0e866238904d443923bb0dfcbdf844bd150b0ba28339bdc28f26a840`;
+  `x86.img` — `7cae3d77afed216c5737fa65464723da8f8bc0d9c0fee5e6aaa1d6e8b3cf885d`;
+  `kernel.bin` — `20ed1bf5227ae984f7a32040a74ad0b572edc1c089918bfbd230097c203fd9f6`;
+  `user.img` — `ce5af3ec15ee27f4897af8702ddb8530500da2e02054395364ec3eee1a671f62`.
+  VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.

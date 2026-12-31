@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.11.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.12.0-informational.svg)](#)
 
 **English · [Русский](README.ru.md)**
 
@@ -40,7 +40,7 @@ KnitOS is a monolithic **32-bit x86** kernel that boots via **GRUB Multiboot2** 
 It targets both **VGA text mode** and **framebuffer** consoles, runs in QEMU, and can be exercised over a **serial console** (`COM1`) — which makes it easy to script and test.
 
 ```
-KnitOS 0.11.0 (dev-disk-AHCI-PCI)
+KnitOS 0.12.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Features
@@ -198,7 +198,7 @@ image directly (no ISO):
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.11.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.12.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```

@@ -1195,6 +1195,45 @@ def main():
           "text=%r" % last_text)
     check("shell UTF-8 left/delete in line editor", ok_ld,
           "text=%r" % last_text)
+    # ---- package manager, config, service management ----
+    print("== package manager, config, services")
+    pkg_script = (
+        "mkdir -p /pkg/repo /usr/bin; "
+        "cp /tmp/hello.elf /pkg/repo/hello2.pkg; "
+        "H=$(sha256sum /pkg/repo/hello2.pkg | cut -d' ' -f1); "
+        "echo \"hello2 1.0 $H Hello package\" > /pkg/repo/index; "
+        "pkg list; pkg verify; pkg install hello2; hello2; "
+        "pkg info hello2; pkg installed; pkg remove hello2; pkg installed"
+    )
+    pkg_ok = False
+    time.sleep(2)
+    for attempt in range(3):
+        rc, out, err = run_ssh("root", pkg_script, extra=KEY_OPTS, timeout=90)
+        pkg_lines = text_lines(out)
+        pkg_ok = (rc == 0 and b"hello2 1.0" in pkg_lines and
+                  b"verified 1 package(s), 0 error(s)" in pkg_lines and
+                  b"installed hello2 1.0" in pkg_lines and
+                  b"Hello from user mode!" in pkg_lines and
+                  b"installed: yes 1.0" in pkg_lines and
+                  b"removed hello2" in pkg_lines)
+        if pkg_ok:
+            break
+    check("pkg lists/verifies/installs/removes local package", pkg_ok,
+          "rc=%d out=%r err=%r" % (rc, out[-600:], err[-200:]))
+    rc, out, err = run_ssh(
+        "root",
+        "echo 'a=1' > /tmp/c.conf; echo 'b=2' >> /tmp/c.conf; "
+        "config set /tmp/c.conf a 9; config get /tmp/c.conf a; "
+        "config list /tmp/c.conf; config unset /tmp/c.conf b; "
+        "config list /tmp/c.conf; systemctl list",
+        extra=KEY_OPTS, timeout=60)
+    cfg_lines = text_lines(out)
+    check("config edits KEY=VALUE and systemctl lists services",
+          rc == 0 and b"a=9" in cfg_lines and b"b=2" in cfg_lines and
+          b"a=9" in cfg_lines and any(b"UNIT" in x for x in cfg_lines) and
+          b"sshd" in out and b"httpd" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-500:], err[-200:]))
+
     # ---- Shell 2.0: control flow, functions, env, substitution, globbing ----
     print("== Shell 2.0")
     sh2 = (

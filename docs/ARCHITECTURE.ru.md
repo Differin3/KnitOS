@@ -180,6 +180,9 @@ Home/Delete. `autotest keyboard` проверяет переключение и 
 - `tests/install-smoke.sh` — загрузка установленного диска без ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` и контрольные суммы.
 
+Версия 0.12.0: прикладной слой — `pkg` (локальный репозиторий/пакетный
+менеджер с проверкой SHA-256), редактор `KEY=VALUE` `config` и пользовательский
+`systemctl`.
 Версия 0.11.0: встроена Lua 5.4.8 (`lua.elf`, CGI в httpd), RAMFS стал
 динамическим (лимит файла 512 КиБ, куча ядра 2 МиБ), добавлен `SYS_TIME` и
 небольшой freestanding-слой libc/math. `lua.elf` — около 175 КиБ; лимит 32 КиБ

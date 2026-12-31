@@ -177,6 +177,8 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
+Version 0.12.0: application layer — `pkg` local repository/package manager
+with SHA-256 verification, `config` KEY=VALUE editor and userland `systemctl`.
 Version 0.11.0: embedded Lua 5.4.8 (`lua.elf`, CGI under httpd), dynamic
 RAMFS (512 KiB file limit, 2 MiB kernel heap), `SYS_TIME`, and a small
 freestanding libc/math shim. `lua.elf` is ~175 KiB; the 32 KiB user ELF

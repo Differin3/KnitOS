@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0 — прикладной слой: пакеты, конфигурация, сервисы (2026-12-31)
+
+- `pkg` — локальный пакетный менеджер: репозиторий `/pkg/repo/index`
+  (`name version sha256 description`), пакеты `/pkg/repo/NAME.pkg`,
+  установка в `/usr/bin/NAME.elf`, база `/pkg/installed`.
+  Команды `list`, `installed`, `info`, `install`, `remove`, `update`, `verify`;
+  install/verify проверяют SHA-256 содержимого через kernel crypto.
+- `config` — редактор `KEY=VALUE`-конфигураций в `/etc`
+  (`get`, `set`, `unset`, `list`), сохраняет комментарии и порядок строк.
+- `systemctl` — пользовательская обёртка над менеджером сервисов ядра
+  (`list/start/stop/restart/enable/disable`), удобна из скриптов и SSH.
+- `user/pkg.elf`, `user/config.elf`, `user/systemctl.elf` включены в initramfs;
+  документация — `docs/APP_LAYER.md`.
+- Тесты: новый блок `ssh-smoke` «package manager, config, services» —
+  локальный пакет `hello2` (verify/install/run/info/remove), `config set/get/
+  unset/list`, `systemctl list`.
+- Проверено: `ssh-smoke` (полный), `ci-smoke`, `install-smoke`, `check-docs`,
+  `make release`; артефакты — в `docs/ANALYSIS.md`.
+
 ## 0.11.0 — Lua 5.4 и CGI (2026-12-31)
 
 - Встроен **Lua 5.4.8** (vendored `third_party/lua-5.4.8`): ядро языка,

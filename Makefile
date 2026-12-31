@@ -28,7 +28,7 @@ USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
 	user/base64.elf user/sha256sum.elf user/tar.elf user/gzip.elf user/gunzip.elf \
 	user/zcat.elf user/zip.elf user/unzip.elf user/find.elf user/ln.elf user/readlink.elf \
 	user/cut.elf user/tr.elf user/xxd.elf user/seq.elf user/basename.elf user/dirname.elf \
-	user/lang.elf user/sshkey.elf user/lua.elf
+	user/lang.elf user/sshkey.elf user/lua.elf user/pkg.elf user/systemctl.elf user/config.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
