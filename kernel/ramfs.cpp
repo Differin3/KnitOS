@@ -2,6 +2,7 @@
 #include "mount.h"
 #include "serial_log.h"
 #include "string.h"
+#include "heap.h"
 
 struct ram_node {
     bool used;
@@ -11,7 +12,8 @@ struct ram_node {
     uint16_t mode;
     uint32_t size;
     uint32_t mtime;
-    uint8_t data[RAMFS_FILE_MAX];
+    uint8_t* data;
+    uint32_t cap;
 };
 
 static struct ram_node nodes[RAMFS_MAX_NODES];
@@ -116,7 +118,7 @@ int ramfs_read(const char* path, void* buf, size_t size) {
     int idx = ramfs_lookup(path, true);
     if (idx < 0 || nodes[idx].is_dir) return -1;
     if (size > nodes[idx].size) size = nodes[idx].size;
-    memcpy(buf, nodes[idx].data, size);
+    if (size && nodes[idx].data) memcpy(buf, nodes[idx].data, size);
     return (int)size;
 }
 
@@ -130,7 +132,15 @@ int ramfs_write(const char* path, const void* data, size_t size) {
     }
     if (nodes[idx].is_dir) return -1;
     if (size > RAMFS_FILE_MAX) return -1;   /* no silent truncation */
-    memcpy(nodes[idx].data, data, size);
+    uint8_t* nd = 0;
+    if (size) {
+        nd = (uint8_t*)malloc(size);
+        if (!nd) return -1;
+        memcpy(nd, data, size);
+    }
+    if (nodes[idx].data) free(nodes[idx].data);
+    nodes[idx].data = nd;
+    nodes[idx].cap = (uint32_t)size;
     nodes[idx].size = (uint32_t)size;
     nodes[idx].mtime = fs_now();
     return 0;
@@ -143,7 +153,7 @@ int ramfs_read_at(const char* path, uint32_t offset, void* buf, size_t size) {
     if (offset >= nodes[idx].size) return 0;
     size_t avail = nodes[idx].size - offset;
     if (size > avail) size = avail;
-    memcpy(buf, nodes[idx].data + offset, size);
+    if (size && nodes[idx].data) memcpy(buf, nodes[idx].data + offset, size);
     return (int)size;
 }
 
@@ -152,8 +162,22 @@ int ramfs_write_at(const char* path, uint32_t offset, const void* data, size_t s
     int idx = ramfs_lookup(path, true);
     if (idx < 0 || nodes[idx].is_dir) return -1;
     if (offset > RAMFS_FILE_MAX || size > (size_t)(RAMFS_FILE_MAX - offset)) return -1;
-    if (size) memcpy(nodes[idx].data + offset, data, size);
     uint32_t end = offset + (uint32_t)size;
+    if (end > nodes[idx].cap) {
+        uint32_t ncap = nodes[idx].cap ? nodes[idx].cap : 256u;
+        while (ncap < end) {
+            if (ncap > RAMFS_FILE_MAX / 2) { ncap = RAMFS_FILE_MAX; break; }
+            ncap *= 2;
+        }
+        uint8_t* nd = (uint8_t*)malloc(ncap);
+        if (!nd) return -1;
+        if (nodes[idx].size && nodes[idx].data)
+            memcpy(nd, nodes[idx].data, nodes[idx].size);
+        if (nodes[idx].data) free(nodes[idx].data);
+        nodes[idx].data = nd;
+        nodes[idx].cap = ncap;
+    }
+    if (size) memcpy(nodes[idx].data + offset, data, size);
     if (end > nodes[idx].size) nodes[idx].size = end;
     nodes[idx].mtime = fs_now();
     return (int)size;
@@ -248,6 +272,7 @@ int ramfs_unlink(const char* path) {
         for (int i = 1; i < RAMFS_MAX_NODES; i++)
             if (nodes[i].used && nodes[i].parent == idx) return -1;
     }
+    if (nodes[idx].data) free(nodes[idx].data);
     memset(&nodes[idx], 0, sizeof(nodes[idx]));
     return 0;
 }

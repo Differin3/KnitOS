@@ -70,7 +70,8 @@ The VFS resolves a path and selects the filesystem:
 - **MOS** — native on-disk FS at `/`: superblock, inode table (1024 inodes),
   extent-based allocation, ordered journal, fsck and a page cache (256 × 512 B
   slots). See [FS.md](FS.md).
-- **RAMFS** — in-memory FS at `/tmp`: 64 nodes, at most 32768 bytes per file.
+- **RAMFS** — in-memory FS at `/tmp`: 64 nodes, files dynamically allocated
+  from the 2 MiB kernel heap, at most 524288 bytes per file.
   Userland ELFs and temporary files live here.
 
 Ownership/group/other permissions, hard links, symlinks, rename, chmod, chown,
@@ -176,6 +177,10 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
+Version 0.11.0: embedded Lua 5.4.8 (`lua.elf`, CGI under httpd), dynamic
+RAMFS (512 KiB file limit, 2 MiB kernel heap), `SYS_TIME`, and a small
+freestanding libc/math shim. `lua.elf` is ~175 KiB; the 32 KiB user ELF
+limit remains for the shell/utilities but is no longer a global RAMFS limit.
 Version 0.10.0: Shell 2.0 — `if/elif/else/fi`, `for`, `while`, functions
 with `return`, positional parameters (`$0..`), `$#`, `export`/`env`/`unset`,
 `$(...)` and `$((...))`, `source`/`.`, path globbing, and real `envp`

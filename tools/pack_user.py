@@ -16,7 +16,7 @@ import sys
 
 # Must match RAMFS_FILE_MAX in kernel/ramfs.h: ramfs rejects larger files
 # instead of silently truncating them.
-MAX_FILE_BYTES = 32768
+MAX_FILE_BYTES = 524288
 
 
 def main():

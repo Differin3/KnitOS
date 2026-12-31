@@ -325,7 +325,7 @@ int task_exec_user_argv_env(const char* path, int argc, const char* const* argv,
 
     struct fs_stat st;
     if (vfs_stat(path, &st) != 0) return -2;
-    if (st.size == 0 || st.size > 262144u) return -3;
+    if (st.size == 0 || st.size > 524288u) return -3;
     uint8_t* elf = (uint8_t*)malloc(st.size);
     if (!elf) return -4;
     if (vfs_read(path, elf, st.size) != (int)st.size) {

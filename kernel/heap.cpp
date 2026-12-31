@@ -2,7 +2,10 @@
 #include <stdint.h>
 
 // Simple freestanding heap (first-fit freelist) for FS and small kernel allocs.
-#define HEAP_SIZE (512u * 1024u)
+/* RAMFS now allocates file data here (user.img + embedded Lua); 2 MiB keeps
+   the kernel BSS below the 8 MiB identity-mapped limit while giving enough
+   room for extracted userland binaries and exec transients. */
+#define HEAP_SIZE (2u * 1024u * 1024u)
 #define HEAP_ALIGN 8u
 
 struct heap_block {

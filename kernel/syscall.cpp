@@ -24,6 +24,7 @@
 #include "crypto/rng.h"
 #include "kcmd.h"
 #include "user_auth.h"
+#include "drivers/power/rtc.h"
 #include <string.h>
 #include <stddef.h>
 
@@ -539,6 +540,8 @@ extern "C" int syscall_handler(struct syscall_args* args, uint32_t caller_cs) {
             return task_setuid((uint16_t)args->arg1);
         case SYS_GETLANG:
             return task_get_lang();
+        case SYS_TIME:
+            return (int)(rtc_unix_seconds() & 0x7fffffffULL);
         case SYS_SETLANG:
             task_set_lang((int)args->arg1);
             return 0;

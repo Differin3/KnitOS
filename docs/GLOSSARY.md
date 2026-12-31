@@ -19,7 +19,7 @@ on the left; the explanation is in English.
 | **PDE / CR3** | Page-directory entry (4 MiB page) and the register holding the current task's directory. User directories map code in PDE 2 and data/stack in PDE 3. |
 | **PAE / NX** | x86 extensions for >4 GiB and hardware NX. Not implemented yet; W^X uses segment limits and PDE permissions. |
 | **kernel BSS** | Static kernel data (`ramfs`, heap, buffers). It must stay below 8 MiB because PDE 2 is used for user code. This is why a RAMFS file is limited to 32 KiB. |
-| **RAMFS** | In-memory filesystem mounted at `/tmp`: 64 nodes, max 32768 bytes per file; holds userland ELFs and temporary files. |
+| **RAMFS** | In-memory filesystem mounted at `/tmp`: 64 nodes, dynamic file data, max 524288 bytes per file; holds userland ELFs and temporary files. |
 | **MOS** | KnitOS' native on-disk filesystem (`/`). Inode table, extents, ordered journal, fsck, page cache; up to 1024 inodes, names up to 255 bytes. |
 | **VFS** | Virtual filesystem layer: resolves paths against cwd, selects MOS/RAMFS, implements mount, open, stat, rename, link and symlink. |
 | **journal / fsck** | MOS journal and recovery/consistency check at mount time. |

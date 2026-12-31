@@ -28,7 +28,7 @@ USER_ELF_BINS = user/hello.elf user/demo2.elf user/demo3.elf user/launcher.elf \
 	user/base64.elf user/sha256sum.elf user/tar.elf user/gzip.elf user/gunzip.elf \
 	user/zcat.elf user/zip.elf user/unzip.elf user/find.elf user/ln.elf user/readlink.elf \
 	user/cut.elf user/tr.elf user/xxd.elf user/seq.elf user/basename.elf user/dirname.elf \
-	user/lang.elf user/sshkey.elf
+	user/lang.elf user/sshkey.elf user/lua.elf
 KERNEL_SRC = kernel/kernel.cpp
 IDT_SRC = kernel/idt.cpp
 KEYBOARD_SRC = kernel/drivers/input/keyboard.cpp
@@ -273,6 +273,45 @@ user/launcher.elf: $(USER_LAUNCHER_SRC) user/syscall.h user/link.ld
 	$(CC) -m32 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables \
 		-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -nostdlib -Iuser -c -o user/launcher.o $(USER_LAUNCHER_SRC)
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 -o user/launcher.elf user/launcher.o
+
+# ---- Lua 5.4 interpreter (embedded, freestanding) ----
+LUA_SRC = third_party/lua-5.4.8/src
+LUA_CFLAGS = -Iuser/lua/compat -I$(LUA_SRC) $(USER_CFLAGS) -Os \
+	-ffunction-sections -fdata-sections
+LUA_FILES = lapi lauxlib lbaselib lcode lcorolib lctype ldblib ldebug ldo ldump \
+	lfunc lgc liolib llex lmathlib lmem lobject lopcodes loslib lparser lstate \
+	lstring lstrlib ltable ltablib ltm lundump lutf8lib lvm lzio
+LUA_OBJS = $(addprefix build/lua/,$(addsuffix .o,$(LUA_FILES))) \
+	build/lua/lua_main.o build/lua/luacompat.o build/lua/luamath.o \
+	build/lua/int64lib.o build/lua/setjmp.o
+
+build/lua/%.o: $(LUA_SRC)/%.c user/lua/compat/stdio.h user/lua/compat/stdlib.h
+	mkdir -p build/lua
+	$(CC) $(LUA_CFLAGS) -c -o $@ $<
+
+build/lua/lua_main.o: user/lua/lua_main.c $(LUA_SRC)/lua.h $(LUA_SRC)/lauxlib.h $(LUA_SRC)/lualib.h
+	mkdir -p build/lua
+	$(CC) $(LUA_CFLAGS) -c -o $@ $<
+
+build/lua/luacompat.o: user/lua/luacompat.c user/lua/compat/stdio.h
+	mkdir -p build/lua
+	$(CC) $(LUA_CFLAGS) -c -o $@ $<
+
+build/lua/luamath.o: user/lua/luamath.c user/lua/compat/math.h
+	mkdir -p build/lua
+	$(CC) $(LUA_CFLAGS) -c -o $@ $<
+
+build/lua/int64lib.o: user/lua/int64lib.c
+	mkdir -p build/lua
+	$(CC) $(LUA_CFLAGS) -c -o $@ $<
+
+build/lua/setjmp.o: user/lua/setjmp.S
+	mkdir -p build/lua
+	$(CC) -m32 -c -o $@ $<
+
+user/lua.elf: user/crt0.o $(LUA_OBJS) user/lib/string.o user/lib/stdlib.o user/link.ld
+	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
+		--gc-sections -o $@ user/crt0.o $(LUA_OBJS) user/lib/string.o user/lib/stdlib.o
 
 # Native coreutils subset (mkdir/cp/mv/stat/chmod/chown/head/tail/wc/sort/uniq/tee/base64/sha256sum)
 user/%.elf: user/%.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h user/lib/util.h

@@ -578,6 +578,28 @@ def main():
           "font/woff2" in ctype, "status=%r ctype=%r" % (status, ctype))
     time.sleep(0.5)
 
+    # ---- Lua 5.4 + CGI ----
+    print("== Lua 5.4 + CGI")
+    rc, out, err = run_ssh(
+        "demo",
+        "lua -v; lua -e 'print(\"LUA\", 1+2, 2^10, string.upper(\"hi\"))'",
+        extra=KEY_OPTS, timeout=60)
+    check("Lua 5.4 CLI runs core libraries",
+          rc == 0 and b"Lua 5.4.8" in out and b"LUA\t3\t1024.0\tHI" in out,
+          "rc=%d out=%r err=%r" % (rc, out[-300:], err[-200:]))
+    cgi_src = ("print(\"Content-Type: text/plain\\r\\n\\r\\nhello \".."
+               "os.getenv(\"QUERY_STRING\"))")
+    rc, out, err = run_ssh(
+        "demo",
+        "mkdir -p /www/cgi-bin; echo '" + cgi_src +
+        "' > /www/cgi-bin/lua_test.lua",
+        extra=KEY_OPTS, timeout=60)
+    status, body, ctype = fetch("/cgi-bin/lua_test.lua?x=1")
+    check("Lua CGI runs under httpd with QUERY_STRING",
+          status == 200 and body.strip() == b"hello x=1" and "text/plain" in ctype,
+          "status=%s ctype=%r body=%r rc=%d err=%r" %
+          (status, ctype, body[-200:], rc, err[-200:]))
+
     # ---- user shell tools: ls -l, grep, rmdir, date, nano ----
     print("== user shell tools (ls -l, grep, rmdir, date, nano)")
     rc, out, err = run_ssh("demo", "ls -l /home/demo", extra=KEY_OPTS)

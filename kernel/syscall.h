@@ -72,6 +72,7 @@
 #define SYS_READLINK    61   /* readlink(path, buf, cap) -> length */
 #define SYS_GETLANG     62   /* 1 if this task's messages are Russian */
 #define SYS_SETLANG     63   /* set task message language: 0=en, 1=ru */
+#define SYS_TIME        64   /* RTC Unix time (seconds), for libc/Lua os.time */
 
 /* ---- мониторинг ресурсов (ftop) ---- */
 struct sysinfo_s {

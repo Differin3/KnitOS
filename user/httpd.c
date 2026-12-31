@@ -116,6 +116,86 @@ static void send_error(int c, int code, const char* reason, int head) {
         send_all(c, body, (unsigned long)bl);
 }
 
+static int has_suffix(const char* s, const char* suf) {
+    int n = (int)strlen(s), m = (int)strlen(suf);
+    if (m > n) return 0;
+    return strcmp(s + n - m, suf) == 0;
+}
+
+/* Run a Lua CGI script. The child sees CGI/1.1 environment and stdout is
+   captured through a pipe; its output becomes the HTTP response. */
+static void run_cgi(int c, const char* filepath, const char* script_name,
+                    const char* query, const char* method, int head) {
+    static char envbuf[10][256];
+    const char* ev[11];
+    int ne = 0;
+    snprintf(envbuf[0], sizeof(envbuf[0]), "GATEWAY_INTERFACE=CGI/1.1");
+    ev[ne++] = envbuf[0];
+    snprintf(envbuf[1], sizeof(envbuf[1]), "REQUEST_METHOD=%s", method);
+    ev[ne++] = envbuf[1];
+    snprintf(envbuf[2], sizeof(envbuf[2]), "QUERY_STRING=%s", query ? query : "");
+    ev[ne++] = envbuf[2];
+    snprintf(envbuf[3], sizeof(envbuf[3]), "SCRIPT_NAME=%s", script_name);
+    ev[ne++] = envbuf[3];
+    snprintf(envbuf[4], sizeof(envbuf[4]), "SCRIPT_FILENAME=%s", filepath);
+    ev[ne++] = envbuf[4];
+    snprintf(envbuf[5], sizeof(envbuf[5]), "SERVER_PROTOCOL=HTTP/1.1");
+    ev[ne++] = envbuf[5];
+    snprintf(envbuf[6], sizeof(envbuf[6]), "SERVER_SOFTWARE=KnitOS");
+    ev[ne++] = envbuf[6];
+    snprintf(envbuf[7], sizeof(envbuf[7]), "REMOTE_ADDR=127.0.0.1");
+    ev[ne++] = envbuf[7];
+    ev[ne] = 0;
+    int pfd[2];
+    if (sys_pipe(pfd) < 0) {
+        send_error(c, 500, "Internal Server Error", head);
+        return;
+    }
+    long pid = sys_fork();
+    if (pid == 0) {
+        sys_close(pfd[0]);
+        sys_dup2(pfd[1], 1);
+        sys_close(pfd[1]);
+        int dn = (int)sys_open("/dev/null", O_WRONLY, 0);
+        if (dn >= 0) { sys_dup2(dn, 2); sys_close(dn); }
+        else sys_close(2);
+        char* av[3];
+        av[0] = (char*)"/tmp/lua.elf";
+        av[1] = (char*)filepath;
+        av[2] = 0;
+        sys_execve("/tmp/lua.elf", av, (char* const*)ev);
+        sys_exit(127);
+    }
+    sys_close(pfd[1]);
+    if (pid < 0) {
+        sys_close(pfd[0]);
+        send_error(c, 500, "Internal Server Error", head);
+        return;
+    }
+    static char out[32768];
+    int total = 0;
+    while (total < (int)sizeof(out) - 1) {
+        long r = sys_read(pfd[0], out + total, (unsigned long)(sizeof(out) - 1 - total));
+        if (r <= 0) break;
+        total += (int)r;
+    }
+    sys_close(pfd[0]);
+    int wst = 0;
+    sys_waitpid((int)pid, &wst);
+    if (total <= 0) {
+        send_error(c, 500, "Internal Server Error", head);
+        return;
+    }
+    if (memcmp(out, "HTTP/", 5) == 0) {
+        send_all(c, out, (unsigned long)total);
+    } else {
+        char hdr[64];
+        int hl = snprintf(hdr, sizeof(hdr), "HTTP/1.1 200 OK\r\n");
+        send_all(c, hdr, (unsigned long)hl);
+        send_all(c, out, (unsigned long)total);
+    }
+}
+
 static int parse_request(const char* req, char* method, int mcap,
                          char* rawpath, int pcap) {
     const char* p = req;
@@ -195,8 +275,14 @@ int main(int argc, char** argv) {
             sys_sock_close(c);
             continue;
         }
+        char query[256];
+        query[0] = 0;
         char* q = strchr(raw, '?');
-        if (q) *q = 0;
+        if (q) {
+            strncpy(query, q + 1, sizeof(query) - 1);
+            query[sizeof(query) - 1] = 0;
+            *q = 0;
+        }
         char decoded[256];
         decoded[0] = 0;
         if (url_decode(raw, decoded, sizeof(decoded)) != 0 || decoded[0] != '/') {
@@ -226,6 +312,11 @@ int main(int argc, char** argv) {
         }
         if (sys_stat(filepath, &fst) != 0 || (fst.flags & FS_FLAG_DIRECTORY)) {
             send_error(c, 404, "Not Found", head);
+            sys_sock_close(c);
+            continue;
+        }
+        if (has_suffix(filepath, ".lua")) {
+            run_cgi(c, filepath, decoded, query, method, head);
             sys_sock_close(c);
             continue;
         }

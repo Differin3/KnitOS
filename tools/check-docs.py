@@ -25,6 +25,7 @@ LEGACY = {
     "docs/ANALYSIS.md": "ru",
     "docs/DRIVER_MANAGER.md": "ru",
     "docs/KERNEL_API.md": "ru",
+    "docs/LUA.md": "ru",
     "docs/NETWORK_TESTS.md": "ru",
     "docs/SYSCALL_API.md": "ru",
     "docs/SSH.md": "ru",

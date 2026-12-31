@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.0 — Lua 5.4 и CGI (2026-12-31)
+
+- Встроен **Lua 5.4.8** (vendored `third_party/lua-5.4.8`): ядро языка,
+  base/table/string/math/utf8/coroutine/io/os/debug. Сборка — freestanding
+  32-бит без JIT; `user/lua.elf` (~175 КиБ) собран с `-Os`, `--gc-sections`.
+- Мини-libc для Lua: `stdio` с форматами `%f/%e/%g`, файлы/потоки поверх
+  syscall, `stdlib` (`strtod`, `qsort`, `getenv`), `string`, `ctype`,
+  `setjmp/longjmp`, матфункции (x87), `time/localtime/strftime/locale`.
+  64-битные деления добавлены своими `__divdi3`-хелперами (без libgcc).
+- Новый syscall `SYS_TIME (64)` — Unix-время из RTC для `os.time`.
+- RAMFS стал динамическим: файлы выделяются из ядра (куча 2 МиБ), лимит файла
+  поднят с 32 КиБ до **512 КиБ**; `pack_user.py` и `task_exec_user_argv_env`
+  согласованы. Это позволило загрузить `lua.elf` (~175 КиБ).
+- `httpd` выполняет CGI-скрипты `*.lua` из `/www`: дочерний `/tmp/lua.elf`
+  получает CGI/1.1-окружение (`QUERY_STRING`, `REQUEST_METHOD`, `SCRIPT_NAME`,
+  `SCRIPT_FILENAME`, `SERVER_*`, `REMOTE_ADDR`), stdout захватывается через
+  pipe и становится HTTP-ответом; stderr уходит в `/dev/null`.
+- Тесты: новый блок `ssh-smoke` «Lua 5.4 + CGI» проверяет `lua -v`, арифметику/
+  строки/таблицы и CGI `hello.lua?x=1` (QUERY_STRING, Content-Type).
+- Проверено: `ci-smoke`, `ssh-smoke` (полный), `install-smoke`, `check-docs`,
+  `make release`; артефакты — в `docs/ANALYSIS.md`.
+
 ## 0.10.0 — Shell 2.0 (2026-12-31)
 
 - Управляющие конструкции: `if/elif/else/fi`, `for ... in ...; do ...; done`,

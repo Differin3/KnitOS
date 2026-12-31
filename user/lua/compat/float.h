@@ -1,0 +1,23 @@
+#ifndef _FLOAT_H
+#define _FLOAT_H
+#define FLT_RADIX 2
+#define FLT_MANT_DIG 24
+#define DBL_MANT_DIG 53
+#define LDBL_MANT_DIG 53
+#define FLT_DIG 6
+#define DBL_DIG 15
+#define LDBL_DIG 15
+#define FLT_EPSILON 1.1920929e-7f
+#define DBL_EPSILON 2.220446049250313e-16
+#define LDBL_EPSILON DBL_EPSILON
+#define FLT_MIN 1.17549435e-38f
+#define DBL_MIN 2.2250738585072014e-308
+#define LDBL_MIN DBL_MIN
+#define FLT_MAX 3.40282347e+38f
+#define DBL_MAX 1.7976931348623157e+308
+#define DBL_MAX_EXP 1024
+#define DBL_MIN_EXP (-1021)
+#define DBL_MAX_10_EXP 308
+#define DBL_MIN_10_EXP (-307)
+#define LDBL_MAX DBL_MAX
+#endif

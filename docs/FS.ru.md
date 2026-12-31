@@ -61,7 +61,8 @@ page cache и работа через VFS + ramfs.
 ## VFS / монтирование
 
 - MOS на `/`;
-- **ramfs** на `/tmp` (`FS_TYPE_RAMFS`); 64 узла, файл не больше 32768 байт;
+- **ramfs** на `/tmp` (`FS_TYPE_RAMFS`); 64 узла, данные файлов динамические
+  (куча ядра), файл не больше 524288 байт;
 - слой открытых файлов: `O_EXCL`, `openat`, `dup`, `fcntl`, `getdents`,
   `fsync`;
 - системные вызовы: `SYS_DUP`, `SYS_LINK`, `SYS_OPENAT`, `SYS_GETDENTS`,

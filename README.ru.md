@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#требования)
-[![Version](https://img.shields.io/badge/version-0.10.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.11.0-informational.svg)](#)
 
 **[English](README.md) · Русский**
 
@@ -40,7 +40,7 @@ KnitOS — монолитное ядро для **32-битного x86**, за�
 Поддерживает как **текстовый режим VGA**, так и **framebuffer**-консоль, работает в QEMU и может управляться через **serial-консоль** (`COM1`) — что удобно для автоматизации и тестов.
 
 ```
-KnitOS 0.10.0 (dev-disk-AHCI-PCI)
+KnitOS 0.11.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Возможности
@@ -83,7 +83,8 @@ KnitOS 0.10.0 (dev-disk-AHCI-PCI)
 - Независимые сессии оболочки
 - Редактор строки: история, автодополнение Tab, перемещение курсора
 - Пользовательские CLI-инструменты поверх SSH: `ls [-l] [-a] [path...]` (с сортировкой, скрытые файлы — только с `-a`), `grep [-i] [-n] [-v]`, `rmdir`, полноэкранный `nano` (`^O`/`^S` — сохранить, `^X` — выход), `sshkey`, а также нативные coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`) и конвейеры/перенаправления shell (`|`, `<`, `>`, `>>`)
-- Архивы и сжатие: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE взят из небольшого vendored-ядра **miniz** (лимит файла RAMFS 32 КиБ сохранён: в каждый ELF линкуется только нужная половина — компрессор или декомпрессор)
+- Архивы и сжатие: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE взят из небольшого vendored-ядра **miniz** (маленькие утилиты по-прежнему линкуют только нужную половину — компрессор или декомпрессор)
+- **Lua 5.4.8** (`lua.elf`): ядро языка + base/table/string/math/utf8/coroutine/io/os/debug; CGI-скрипты `*.lua` в `/www` обслуживает `httpd` с `QUERY_STRING` и CGI/1.1-окружением
 - Поиск, ссылки и текст: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; для них добавлены системные вызовы `symlink`/`readlink`
 - Русский — полноценный язык документации: политика, глоссарий и архитектурное руководство ведутся на русском и английском на равных — см. [docs/LANGUAGE_POLICY.ru.md](docs/LANGUAGE_POLICY.ru.md) и [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
 - Кириллица в локальной консоли: шрифт Terminus 8x16 (латиница, кириллица, пунктуация), UTF-8-декодер в терминале, отрисовка на framebuffer и загрузка шрифта в VGA plane 2. `cat` UTF-8-файла показывает русский текст. **Alt+Shift переключает раскладку US/RU** (ЙЦУКЕН, UTF-8-ввод; коды спецклавиш вынесены за диапазон UTF-8)
@@ -196,7 +197,7 @@ BIOS-загрузочный образ диска:
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.10.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.11.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
@@ -296,8 +297,9 @@ gunzip < dir.tar.gz | tar xf -
 пропускаются); `gunzip` обрабатывает один gzip-член и проверяет CRC/ISIZE;
 `unzip` поддерживает stored/deflated записи, без шифрования и ZIP64. Пути при
 распаковке `tar`/`unzip` проверяются (абсолютные пути и компоненты `..`
-отклоняются). Userland ELF по-прежнему ограничены 32 КиБ из-за RAMFS, поэтому
-код компрессора и декомпрессора линкуется в разные бинарники.
+отклоняются). RAMFS теперь динамический и допускает файлы до 512 КиБ, поэтому
+встроенный Lua помещается; маленькие утилиты по-прежнему держат ELF меньше
+32 КиБ и линкуют только компрессор или декомпрессор.
 
 ### Система и сессии
 

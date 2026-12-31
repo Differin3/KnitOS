@@ -592,3 +592,33 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   `kernel.bin` — `f7014bd9cc3b46056dc1859811cb54aa61db5693f5ff480ac35bc54b73e9319f`;
   `user.img` — `548536a0d7cd0a3090f15d54891eb2f5277a6cd02426558903c698035b367dc4`.
   VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.
+
+## Lua 5.4 и CGI, 0.11.0 (2026-12-31)
+
+- В `third_party/lua-5.4.8/src` vendored официальный Lua 5.4.8; собран
+  freestanding 32-бит `user/lua.elf` (174 628 байт) с base/table/string/math/
+  utf8/coroutine/io/os/debug. `lua -e`, `lua -v`, `lua script [args]` и stdin.
+- Совместимостный слой `user/lua/`: `luacompat.c` (stdio с `%f/%e/%g`,
+  fopen/fread/fwrite, getenv, strtod/qsort, ctype/string), `luamath.c`
+  (x87-математика, time/localtime/mktime/strftime/locale), `setjmp.S`
+  (i386 setjmp/longjmp), `int64lib.c` (64-битные деления без libgcc).
+- RAMFS стал динамическим: `ram_node` хранит указатель/ёмкость, данные
+  выделяются из кучи ядра (2 МиБ). `RAMFS_FILE_MAX` = 524288,
+  `pack_user.py` и `task_exec_user_argv_env` подняты до 512 КиБ. Это дало
+  загрузить `lua.elf` (174 КиБ) и оставило kernel BSS в пределах 8 МиБ.
+- `SYS_TIME (64)` — Unix-время из RTC для `os.time`/`localtime`.
+- CGI: `httpd` для файлов `*.lua` из `/www` форкает `/tmp/lua.elf`,
+  передаёт CGI/1.1-окружение (`QUERY_STRING`, `REQUEST_METHOD`, `SCRIPT_NAME`,
+  `SCRIPT_FILENAME`, `SERVER_*`, `REMOTE_ADDR`), читает stdout через pipe и
+  отдаёт его как HTTP-ответ (stderr → `/dev/null`). Проверено
+  `GET /cgi-bin/lua_test.lua?x=1` → `200`, body `hello x=1`, `text/plain`.
+- Проверено: `ssh-smoke --skip-build` — все проверки PASS, включая новые
+  «Lua 5.4 CLI runs core libraries» и «Lua CGI runs under httpd with
+  QUERY_STRING»; `ci-smoke` PASS; `install-smoke` PASS; `check-docs` PASS;
+  `make release` PASS.
+- Артефакты: `dist/knitos-0.11.0-x86.iso` SHA-256
+  `abb1c86e68a0f0f94d9260b795f0066b4520b454f7752f8fc63a1bf4d49a9037`;
+  `x86.img` — `88732d2c8a58292912b2526c8cb0977e67c9e5e3b8f0741bdd79adee8a321a32`;
+  `kernel.bin` — `673cfb32455b494bc1e2bb8487080f56d655cc6e597e863e1e48ba60c9f5a23c`;
+  `user.img` — `e0dc8edc95d09de14e63f6a8258d7024eaaa512b3ea690afed6cf746449ecde6`.
+  VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.

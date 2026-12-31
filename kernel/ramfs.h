@@ -8,7 +8,9 @@
 
 #define RAMFS_MAX_NODES 64
 #define RAMFS_NAME_MAX  32
-#define RAMFS_FILE_MAX  32768
+/* Large enough for embedded runtimes (Lua 5.4) and scripts. Files are
+   allocated dynamically, so this no longer multiplies kernel BSS. */
+#define RAMFS_FILE_MAX  524288
 
 void ramfs_init(void);
 int ramfs_mount_tmp(void);
