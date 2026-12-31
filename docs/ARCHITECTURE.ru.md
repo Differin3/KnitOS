@@ -180,6 +180,9 @@ Home/Delete. `autotest keyboard` проверяет переключение и 
 - `tests/install-smoke.sh` — загрузка установленного диска без ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` и контрольные суммы.
 
+Версия 0.13.0: HTTPS — `httpd` также обслуживает TLS 1.3 на :8443
+(ChaCha20-Poly1305, X25519, самоподписанный Ed25519-сертификат; см.
+`docs/HTTPS.md`).
 Версия 0.12.0: прикладной слой — `pkg` (локальный репозиторий/пакетный
 менеджер с проверкой SHA-256), редактор `KEY=VALUE` `config` и пользовательский
 `systemctl`.

@@ -26,6 +26,7 @@ LEGACY = {
     "docs/DRIVER_MANAGER.md": "ru",
     "docs/KERNEL_API.md": "ru",
     "docs/LUA.md": "ru",
+    "docs/HTTPS.md": "ru",
     "docs/APP_LAYER.md": "ru",
     "docs/NETWORK_TESTS.md": "ru",
     "docs/SYSCALL_API.md": "ru",

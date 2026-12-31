@@ -9,7 +9,7 @@
 #define TCP_MAX_CONNECTIONS 64
 #define TCP_RX_BUFFER_SIZE 4096
 #define TCP_TX_BUFFER_SIZE 4096
-#define TCP_MAX_RETRANSMIT 5
+#define TCP_MAX_RETRANSMIT 16
 #define TCP_RTO_INITIAL 1000  // 1 секунда в миллисекундах
 #define TCP_RTO_MAX 60000     // 60 секунд
 #define TCP_MAX_PAYLOAD 1460  // Максимальный размер TCP payload

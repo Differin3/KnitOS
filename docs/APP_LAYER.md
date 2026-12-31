@@ -65,8 +65,17 @@ systemctl disable ksshd
 Сервисы (`sshd`, `httpd`, `ksshd`) и их состояние регистрируются ядром при
 загрузке; `enable/disable` сохраняют конфигурацию через `service_save_config()`.
 
+## HTTPS
+
+`httpd` слушает HTTP на 8080 и HTTPS/TLS 1.3 на 8443. Подробности и
+ограничения — в `docs/HTTPS.md`:
+
+```sh
+curl -k https://knitos:8443/
+curl -k 'https://knitos:8443/cgi-bin/hello.lua?x=1'
+```
+
 ## Дальше
 
-- HTTPS/TLS для httpd (TLS 1.3: X25519 + ChaCha20-Poly1305 + SHA-256).
 - Сетевой репозиторий пакетов и подписи индекса.
 - Дополнительные приложения (утилиты работы с сетью/текстом).

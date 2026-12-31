@@ -81,6 +81,7 @@ root, img, logdir, qemu_bin = sys.argv[1:5]
 HOST_SSH_PORT = int(os.environ.get("SSH_TEST_PORT", "2222"))
 HOST_CFG_PORT = int(os.environ.get("SSH_TEST_CFG_PORT", "2223"))
 HOST_HTTP_PORT = int(os.environ.get("SSH_TEST_HTTP_PORT", "18080"))
+HOST_HTTPS_PORT = int(os.environ.get("SSH_TEST_HTTPS_PORT", "18443"))
 PORT = HOST_SSH_PORT
 TMP = tempfile.mkdtemp(prefix="knit-ssh-")
 
@@ -166,7 +167,9 @@ cmd = [
     "-device", "ide-hd,drive=disk0,bus=ahci0.0",
     "-netdev", ("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:22,"
                 "hostfwd=tcp:127.0.0.1:%d-:2222,"
-                "hostfwd=tcp:127.0.0.1:%d-:8080") % (HOST_SSH_PORT, HOST_CFG_PORT, HOST_HTTP_PORT),
+                "hostfwd=tcp:127.0.0.1:%d-:8080,"
+                "hostfwd=tcp:127.0.0.1:%d-:8443") % (HOST_SSH_PORT, HOST_CFG_PORT,
+                                                    HOST_HTTP_PORT, HOST_HTTPS_PORT),
     "-device", "virtio-net-pci,netdev=net0",
     "-no-reboot",
 ]
@@ -419,6 +422,23 @@ def main():
           "ssh_host_ed25519_key" in out and "mode=384" in out and "size=32" in out,
           out[-300:])
 
+    # The shipped /www/index.html is a KnitOS landing page; demo replaces it
+    # later in this suite, so check it before publishing.
+    default_page = b""
+    for _ in range(20):
+        try:
+            with urllib.request.urlopen(
+                    "http://127.0.0.1:%d/" % HOST_HTTP_PORT, timeout=5) as r:
+                default_page = r.read()
+            if default_page:
+                break
+        except Exception:
+            time.sleep(0.5)
+    check("default /www/index.html is the KnitOS site",
+          b"KnitOS" in default_page and b"TLS 1.3" in default_page and
+          b"Lua 5.4" in default_page,
+          "bytes=%d" % len(default_page))
+
     print("== provision authorized_keys + legacy FNV shadow, reboot")
     serial_cmd("mkdir /root/.ssh", "Directory created", label="mkdir /root/.ssh")
     serial_cmd("mkdir /home/demo/.ssh", "Directory created", label="mkdir /home/demo/.ssh")
@@ -599,6 +619,39 @@ def main():
           status == 200 and body.strip() == b"hello x=1" and "text/plain" in ctype,
           "status=%s ctype=%r body=%r rc=%d err=%r" %
           (status, ctype, body[-200:], rc, err[-200:]))
+
+    # ---- HTTPS (TLS 1.3) ----
+    print("== HTTPS (TLS 1.3)")
+    import ssl
+    import http.client
+    tls_ctx = ssl._create_unverified_context()
+    def fetch_https(path, tries=12):
+        last = None
+        for _ in range(tries):
+            try:
+                conn = http.client.HTTPSConnection(
+                    "127.0.0.1", HOST_HTTPS_PORT, context=tls_ctx, timeout=10)
+                conn.connect()
+                version = conn.sock.version() if conn.sock else ""
+                conn.request("GET", path)
+                r = conn.getresponse()
+                body = r.read()
+                ctype = r.getheader("Content-Type", "")
+                conn.close()
+                return r.status, body, ctype, version
+            except Exception as e:
+                last = e
+                time.sleep(0.5)
+        return 0, b"", repr(last), ""
+    status, body, ctype, tlsver = fetch_https("/")
+    check("HTTPS serves index over TLS 1.3",
+          status == 200 and body == www_index_data and tlsver == "TLSv1.3",
+          "status=%r tls=%r body=%r" % (status, tlsver, body[:120]))
+    status, body, ctype, tlsver = fetch_https("/cgi-bin/lua_test.lua?x=1")
+    check("HTTPS runs Lua CGI",
+          status == 200 and body.strip() == b"hello x=1" and "text/plain" in ctype,
+          "status=%s ctype=%r body=%r tls=%r" %
+          (status, ctype, body[-200:], tlsver))
 
     # ---- user shell tools: ls -l, grep, rmdir, date, nano ----
     print("== user shell tools (ls -l, grep, rmdir, date, nano)")

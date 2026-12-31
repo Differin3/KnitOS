@@ -648,3 +648,36 @@ builtin: печатает список builtins/apps/nano/grep, затем вы�
   `kernel.bin` — `20ed1bf5227ae984f7a32040a74ad0b572edc1c089918bfbd230097c203fd9f6`;
   `user.img` — `ce5af3ec15ee27f4897af8702ddb8530500da2e02054395364ec3eee1a671f62`.
   VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.
+
+## HTTPS/TLS 1.3 и новый сайт, 0.13.0 (2026-12-31)
+
+- `user/tls.c` — минимальный TLS 1.3-сервер: `TLS_CHACHA20_POLY1305_SHA256`,
+  X25519, Ed25519-сертификат (`CN=knitos.local`, `user/tls_cert.h`),
+  HKDF-SHA256, ключи handshake/application traffic, проверка client Finished,
+  шифрованные записи с 64-битным nonce-счётчиком.
+- `httpd` слушает 8080 (HTTP) и 8443 (HTTPS) в одном процессе; транспорт
+  `http_conn` используется и для статики, и для Lua CGI.
+- Стартовая страница `/www/index.html` — новый лендинг KnitOS
+  (`user/www_index.html`, 10 970 байт: тёмная тема, возможности, терминал,
+  SSH/CGI-примеры, устройство ОС). Генератор `tools/gen-www-index.py` →
+  `user/www_index.h`, встраивается в `httpd` (41 900 байт, лимит 512 КиБ).
+- Устойчивость больших ответов: `TCP_MAX_RETRANSMIT` 5→16 (BSS
+  `kernel.bin` = 7 150 309 байт < 8 МиБ), повтор отправки при `sys_send()==0`
+  в `conn_send` и TLS `send_n`; добавлены зависимости сборки от
+  `tcp_connection.h`.
+- Найдены и исправлены при отладке TLS: early/master secret
+  (`HKDF-Extract(0,0)` требует 32 нулевых байта IKM) и сдвиг 32-битного
+  sequence в `make_nonce` (лишний XOR на sequence 1).
+- Проверено:
+  - `ssh-smoke --skip-build` — **все проверки PASS** (включая
+    `default /www/index.html is the KnitOS site`, `HTTPS serves index over
+    TLS 1.3`, `HTTPS runs Lua CGI`, `pkg`, Shell 2.0, sshd.conf);
+  - `ci-smoke`, `install-smoke`, `check-docs`, `make release` — PASS;
+  - вручную: HTTP и HTTPS отдают полную страницу 10 970 байт
+    (`HTTPS_LEN 11096` с заголовком), TLSv1.3/ChaCha20-Poly1305.
+- Артефакты: `dist/knitos-0.13.0-x86.iso` SHA-256
+  `78bb3c88a04f88b61a837f87927d0fc2da7e4d6d09200098dc0c6ec50030788f`;
+  `x86.img` — `17a21018f6b0cda3b2915edaf866f058ed238eaacc7dad384f2eee7990433686`;
+  `kernel.bin` — `a751f808f87fc229ed5eb83b64b5b71f653310637f1ddd38a49567ac57eea2da`;
+  `user.img` — `86edc1a1e90feda46c0e8cd34ad846424b1d2039a529a61b22a3f5a460c72837`.
+  VM300 не развёрнут: Proxmox `192.168.10.2` недоступен.

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.13.0 — HTTPS/TLS 1.3 для httpd (2026-12-31)
+
+- В `httpd` встроен минимальный **TLS 1.3**-сервер (RFC 8446) на 8443:
+  `TLS_CHACHA20_POLY1305_SHA256`, X25519, Ed25519-сертификат
+  (`CN=knitos.local`, самоподписанный), HKDF-SHA256, шифрование записей,
+  проверка клиентского Finished. Реализация — `user/tls.c`, `user/tls.h`,
+  сертификат — `user/tls_cert.h`.
+- `httpd` слушает одновременно 8080 (HTTP) и 8443 (HTTPS) через `accept` с
+  коротким таймаутом; обычные и CGI-ответы идут через общий транспорт
+  (`http_conn`) и работают по TLS.
+- Новый `SYS_TIME`/крипто-примитивы уже были в ядре; TLS использует
+  `SYS_CRYPTO` (X25519, Ed25519, HMAC-SHA256, ChaCha20-Poly1305).
+- Тесты: `ssh-smoke` получил проброс порта 18443→8443 и проверки
+  «HTTPS serves index over TLS 1.3» и «HTTPS runs Lua CGI»; добавлена ранняя
+  проверка стартовой страницы `default /www/index.html is the KnitOS site`.
+- Стартовая страница `/www/index.html` переделана в полноценный лендинг
+  KnitOS (тёмная тема, возможности, терминал, SSH/CGI-примеры, устройство ОС):
+  `user/www_index.html` + генератор `tools/gen-www-index.py` →
+  `user/www_index.h`, встроенный в `httpd`.
+- Надёжность больших HTTP/HTTPS-ответов: очередь ретрансмиссии TCP поднята
+  с 5 до 16 сегментов (BSS ~7.15 МиБ < 8 МиБ), `send_all`/TLS `send_n`
+  повторяют отправку при переполнении окна; исправлены зависимости сборки
+  объектов от `tcp_connection.h`.
+- Документация: `docs/HTTPS.md`, обновлены `APP_LAYER.md`/README/архитектура.
+- Исправлены две ошибки в ходе реализации: порядок early/master secrets
+  (`HKDF-Extract(0,0)` требует 32 нулевых байта IKM) и 64-битный счётчик
+  nonce в `make_nonce` (сдвиг 32-битного `unsigned long` на 32+ давал
+  лишний XOR).
+- Проверено: полный `ssh-smoke` (включая HTTPS), `ci-smoke`, `install-smoke`,
+  `check-docs`, `make release`; артефакты — в `docs/ANALYSIS.md`.
+
 ## 0.12.0 — прикладной слой: пакеты, конфигурация, сервисы (2026-12-31)
 
 - `pkg` — локальный пакетный менеджер: репозиторий `/pkg/repo/index`

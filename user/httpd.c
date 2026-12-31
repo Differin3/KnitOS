@@ -3,18 +3,12 @@
 // protection. Runs as uid 1000 (demo), so /www must be writable by that user
 // for publishing pages (kernel fs_init makes the default /www demo-owned).
 #include "lib/libk.h"
+#include "tls.h"
+#include "www_index.h"
 
 #define DOC_ROOT "/www"
+#define TLS_PORT 8443
 #define REQ_MAX  2048
-
-static const char* default_index =
-    "<!doctype html><html><head><meta charset=\"utf-8\">"
-    "<title>KnitOS</title></head><body>"
-    "<h1>KnitOS HTTP server</h1>"
-    "<p>Serving files from <code>/www</code>.</p>"
-    "<p>Upload HTML with <code>sftp demo@host:/www/</code> or edit with "
-    "<code>nano /www/index.html</code>.</p>"
-    "</body></html>\n";
 
 static const char* last_dot(const char* s) {
     const char* d = 0;
@@ -92,17 +86,35 @@ static int url_decode(const char* in, char* out, int cap) {
     return 0;
 }
 
-static int send_all(int fd, const void* data, unsigned long n) {
+struct http_conn {
+    int fd;
+    int tls;
+};
+
+static int conn_send(struct http_conn* c, const void* data, unsigned long n) {
+    if (c->tls) return tls_write(c->fd, data, n);
     const char* p = (const char*)data;
     unsigned long sent = 0;
+    int waits = 0;
     while (sent < n) {
-        long r = sys_send(fd, p + sent, n - sent);
-        if (r <= 0) return -1;
+        long r = sys_send(c->fd, p + sent, n - sent);
+        if (r == 0) {
+            if (++waits > 5000) return -1;
+            sys_sleep(1);
+            continue;
+        }
+        if (r < 0) return -1;
         sent += (unsigned long)r;
     }
     return 0;
 }
-static void send_error(int c, int code, const char* reason, int head) {
+
+static long conn_recv(struct http_conn* c, void* buf, unsigned long cap) {
+    if (c->tls) return tls_read(c->fd, buf, cap);
+    return sys_recv(c->fd, buf, cap, 3000);
+}
+
+static void send_error(struct http_conn* c, int code, const char* reason, int head) {
     char body[96];
     int bl = snprintf(body, sizeof(body), "%d %s\n", code, reason);
     char hdr[256];
@@ -112,8 +124,8 @@ static void send_error(int c, int code, const char* reason, int head) {
                       "Content-Length: %d\r\n"
                       "Connection: close\r\n\r\n",
                       code, reason, bl);
-    if (send_all(c, hdr, (unsigned long)hl) == 0 && !head)
-        send_all(c, body, (unsigned long)bl);
+    if (conn_send(c, hdr, (unsigned long)hl) == 0 && !head)
+        conn_send(c, body, (unsigned long)bl);
 }
 
 static int has_suffix(const char* s, const char* suf) {
@@ -124,7 +136,7 @@ static int has_suffix(const char* s, const char* suf) {
 
 /* Run a Lua CGI script. The child sees CGI/1.1 environment and stdout is
    captured through a pipe; its output becomes the HTTP response. */
-static void run_cgi(int c, const char* filepath, const char* script_name,
+static void run_cgi(struct http_conn* c, const char* filepath, const char* script_name,
                     const char* query, const char* method, int head) {
     static char envbuf[10][256];
     const char* ev[11];
@@ -187,12 +199,12 @@ static void run_cgi(int c, const char* filepath, const char* script_name,
         return;
     }
     if (memcmp(out, "HTTP/", 5) == 0) {
-        send_all(c, out, (unsigned long)total);
+        conn_send(c, out, (unsigned long)total);
     } else {
         char hdr[64];
         int hl = snprintf(hdr, sizeof(hdr), "HTTP/1.1 200 OK\r\n");
-        send_all(c, hdr, (unsigned long)hl);
-        send_all(c, out, (unsigned long)total);
+        conn_send(c, hdr, (unsigned long)hl);
+        conn_send(c, out, (unsigned long)total);
     }
 }
 
@@ -211,6 +223,131 @@ static int parse_request(const char* req, char* method, int mcap,
     rawpath[n] = 0;
     if (m == 0 || n == 0 || rawpath[0] != '/') return -1;
     return 0;
+}
+
+static void close_conn(struct http_conn* c) {
+    if (c->tls) tls_close(c->fd);
+    sys_sock_close(c->fd);
+}
+
+static void handle_conn(int fd, int is_tls) {
+    if (is_tls && tls_handshake(fd) != 0) {
+        sys_sock_close(fd);
+        return;
+    }
+    struct http_conn hc;
+    hc.fd = fd;
+    hc.tls = is_tls;
+
+    char req[REQ_MAX];
+    int n = 0;
+    req[0] = 0;
+    while (n < (int)sizeof(req) - 1) {
+        long r = conn_recv(&hc, req + n, (unsigned long)(sizeof(req) - 1 - n));
+        if (r <= 0) break;
+        n += (int)r;
+        req[n] = 0;
+        if (strstr(req, "\r\n\r\n") || strstr(req, "\n\n")) break;
+    }
+    if (n <= 0) { close_conn(&hc); return; }
+
+    char method[8], raw[256];
+    if (parse_request(req, method, sizeof(method), raw, sizeof(raw)) != 0) {
+        send_error(&hc, 400, "Bad Request", 0);
+        close_conn(&hc);
+        return;
+    }
+    int head = !strcmp(method, "HEAD");
+    if (strcmp(method, "GET") != 0 && !head) {
+        send_error(&hc, 405, "Method Not Allowed", 0);
+        close_conn(&hc);
+        return;
+    }
+    char query[256];
+    query[0] = 0;
+    char* q = strchr(raw, '?');
+    if (q) {
+        strncpy(query, q + 1, sizeof(query) - 1);
+        query[sizeof(query) - 1] = 0;
+        *q = 0;
+    }
+    char decoded[256];
+    decoded[0] = 0;
+    if (url_decode(raw, decoded, sizeof(decoded)) != 0 || decoded[0] != '/') {
+        send_error(&hc, 400, "Bad Request", head);
+        close_conn(&hc);
+        return;
+    }
+    if (!path_safe(decoded)) {
+        send_error(&hc, 403, "Forbidden", head);
+        close_conn(&hc);
+        return;
+    }
+
+    char filepath[320];
+    if (strcmp(decoded, "/") == 0) {
+        snprintf(filepath, sizeof(filepath), DOC_ROOT "/index.html");
+    } else {
+        snprintf(filepath, sizeof(filepath), DOC_ROOT "%s", decoded);
+    }
+    struct stat fst;
+    if (sys_stat(filepath, &fst) == 0 && (fst.flags & FS_FLAG_DIRECTORY)) {
+        int l = (int)strlen(filepath);
+        if (l > 0 && filepath[l - 1] != '/' && l + 1 < (int)sizeof(filepath))
+            strcat(filepath, "/");
+        if ((int)strlen(filepath) + 10 < (int)sizeof(filepath))
+            strcat(filepath, "index.html");
+    }
+    if (sys_stat(filepath, &fst) != 0 || (fst.flags & FS_FLAG_DIRECTORY)) {
+        send_error(&hc, 404, "Not Found", head);
+        close_conn(&hc);
+        return;
+    }
+    if (has_suffix(filepath, ".lua")) {
+        run_cgi(&hc, filepath, decoded, query, method, head);
+        close_conn(&hc);
+        return;
+    }
+    int f = (int)sys_open(filepath, O_RDONLY, 0);
+    if (f < 0) {
+        send_error(&hc, 403, "Forbidden", head);
+        close_conn(&hc);
+        return;
+    }
+    char hdr[320];
+    int hl = snprintf(hdr, sizeof(hdr),
+                      "HTTP/1.1 200 OK\r\n"
+                      "Content-Type: %s\r\n"
+                      "Content-Length: %u\r\n"
+                      "Connection: close\r\n"
+                      "Cache-Control: no-cache\r\n\r\n",
+                      content_type(filepath), (unsigned int)fst.size);
+    if (conn_send(&hc, hdr, (unsigned long)hl) == 0 && !head) {
+        char buf[2048];
+        unsigned int remain = fst.size;
+        while (remain > 0) {
+            unsigned int want = remain > (unsigned int)sizeof(buf)
+                                    ? (unsigned int)sizeof(buf) : remain;
+            long r = sys_read(f, buf, want);
+            if (r <= 0) break;
+            if (conn_send(&hc, buf, (unsigned long)r) != 0) break;
+            remain -= (unsigned int)r;
+        }
+    }
+    sys_close(f);
+    close_conn(&hc);
+}
+
+static int make_listener(int port) {
+    int fd = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in addr;
+    addr.sin_family = AF_INET;
+    addr.sin_port = (unsigned short)port;
+    addr.sin_addr = 0;
+    if (sys_bind(fd, &addr) < 0) { sys_sock_close(fd); return -1; }
+    if (sys_listen(fd, 8) < 0) { sys_sock_close(fd); return -1; }
+    return fd;
 }
 
 int main(int argc, char** argv) {
@@ -239,115 +376,17 @@ int main(int argc, char** argv) {
         }
     }
 
-    int fd = (int)sys_socket(AF_INET, SOCK_STREAM, 0);
+    int fd = make_listener(port);
     if (fd < 0) return 1;
-    struct sockaddr_in addr;
-    addr.sin_family = AF_INET;
-    addr.sin_port = (unsigned short)port;
-    addr.sin_addr = 0;
-    if (sys_bind(fd, &addr) < 0) return 1;
-    if (sys_listen(fd, 8) < 0) return 1;
+    int tlsfd = make_listener(TLS_PORT);
 
     for (;;) {
-        int c = (int)sys_accept(fd, 10000);
-        if (c < 0) continue;
-        char req[REQ_MAX];
-        int n = 0;
-        req[0] = 0;
-        while (n < (int)sizeof(req) - 1) {
-            long r = sys_recv(c, req + n, (unsigned long)(sizeof(req) - 1 - n), 3000);
-            if (r <= 0) break;
-            n += (int)r;
-            req[n] = 0;
-            if (strstr(req, "\r\n\r\n") || strstr(req, "\n\n")) break;
+        int c = (int)sys_accept(fd, 150);
+        if (c >= 0) { handle_conn(c, 0); continue; }
+        if (tlsfd >= 0) {
+            int t = (int)sys_accept(tlsfd, 150);
+            if (t >= 0) handle_conn(t, 1);
         }
-        if (n <= 0) { sys_sock_close(c); continue; }
-
-        char method[8], raw[256];
-        if (parse_request(req, method, sizeof(method), raw, sizeof(raw)) != 0) {
-            send_error(c, 400, "Bad Request", 0);
-            sys_sock_close(c);
-            continue;
-        }
-        int head = !strcmp(method, "HEAD");
-        if (strcmp(method, "GET") != 0 && !head) {
-            send_error(c, 405, "Method Not Allowed", 0);
-            sys_sock_close(c);
-            continue;
-        }
-        char query[256];
-        query[0] = 0;
-        char* q = strchr(raw, '?');
-        if (q) {
-            strncpy(query, q + 1, sizeof(query) - 1);
-            query[sizeof(query) - 1] = 0;
-            *q = 0;
-        }
-        char decoded[256];
-        decoded[0] = 0;
-        if (url_decode(raw, decoded, sizeof(decoded)) != 0 || decoded[0] != '/') {
-            send_error(c, 400, "Bad Request", head);
-            sys_sock_close(c);
-            continue;
-        }
-        if (!path_safe(decoded)) {
-            send_error(c, 403, "Forbidden", head);
-            sys_sock_close(c);
-            continue;
-        }
-
-        char filepath[320];
-        if (strcmp(decoded, "/") == 0) {
-            snprintf(filepath, sizeof(filepath), DOC_ROOT "/index.html");
-        } else {
-            snprintf(filepath, sizeof(filepath), DOC_ROOT "%s", decoded);
-        }
-        struct stat fst;
-        if (sys_stat(filepath, &fst) == 0 && (fst.flags & FS_FLAG_DIRECTORY)) {
-            int l = (int)strlen(filepath);
-            if (l > 0 && filepath[l - 1] != '/' && l + 1 < (int)sizeof(filepath))
-                strcat(filepath, "/");
-            if ((int)strlen(filepath) + 10 < (int)sizeof(filepath))
-                strcat(filepath, "index.html");
-        }
-        if (sys_stat(filepath, &fst) != 0 || (fst.flags & FS_FLAG_DIRECTORY)) {
-            send_error(c, 404, "Not Found", head);
-            sys_sock_close(c);
-            continue;
-        }
-        if (has_suffix(filepath, ".lua")) {
-            run_cgi(c, filepath, decoded, query, method, head);
-            sys_sock_close(c);
-            continue;
-        }
-        int f = (int)sys_open(filepath, O_RDONLY, 0);
-        if (f < 0) {
-            send_error(c, 403, "Forbidden", head);
-            sys_sock_close(c);
-            continue;
-        }
-        char hdr[320];
-        int hl = snprintf(hdr, sizeof(hdr),
-                          "HTTP/1.1 200 OK\r\n"
-                          "Content-Type: %s\r\n"
-                          "Content-Length: %u\r\n"
-                          "Connection: close\r\n"
-                          "Cache-Control: no-cache\r\n\r\n",
-                          content_type(filepath), (unsigned int)fst.size);
-        if (send_all(c, hdr, (unsigned long)hl) == 0 && !head) {
-            char buf[2048];
-            unsigned int remain = fst.size;
-            while (remain > 0) {
-                unsigned int want = remain > (unsigned int)sizeof(buf)
-                                        ? (unsigned int)sizeof(buf) : remain;
-                long r = sys_read(f, buf, want);
-                if (r <= 0) break;
-                if (send_all(c, buf, (unsigned long)r) != 0) break;
-                remain -= (unsigned int)r;
-            }
-        }
-        sys_close(f);
-        sys_sock_close(c);
     }
     return 0;
 }

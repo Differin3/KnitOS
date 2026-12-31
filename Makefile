@@ -229,10 +229,14 @@ user/ptytest.elf: user/ptytest.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/s
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
 		-o user/ptytest.elf user/crt0.o user/ptytest.o $(USER_LIB_OBJ)
 
-user/httpd.elf: user/httpd.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
+user/www_index.h: user/www_index.html tools/gen-www-index.py
+	python3 tools/gen-www-index.py user/www_index.html user/www_index.h
+
+user/httpd.elf: user/httpd.c user/tls.c user/tls.h user/tls_cert.h user/www_index.h user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -c -o user/httpd.o user/httpd.c
+	$(CC) $(USER_CFLAGS) -c -o user/tls.o user/tls.c
 	$(LD) -m elf_i386 -nostdlib -static -T user/link.ld -z noseparate-code -z max-page-size=0x100 \
-		-o user/httpd.elf user/crt0.o user/httpd.o $(USER_LIB_OBJ)
+		-o user/httpd.elf user/crt0.o user/httpd.o user/tls.o $(USER_LIB_OBJ)
 
 user/sh.elf: user/sh.c user/crt0.o $(USER_LIB_OBJ) user/link.ld user/syscall.h
 	$(CC) $(USER_CFLAGS) -Oz -ffunction-sections -fdata-sections -c -o user/sh.o user/sh.c
@@ -362,7 +366,7 @@ kernel/sched/switch.o: $(SCHED_SWITCH_SRC)
 kernel/sched/task.o: $(SCHED_TASK_SRC) kernel/sched/task.h kernel/heap.h kernel/serial_log.h kernel/elf.h kernel/mm/paging.h
 	$(CC) $(CFLAGS) -c -o kernel/sched/task.o $(SCHED_TASK_SRC)
 
-kernel/kernel.o: $(KERNEL_SRC) kernel/kernel.h kernel/sched/task.h kernel/mm/paging.h
+kernel/kernel.o: $(KERNEL_SRC) kernel/kernel.h kernel/sched/task.h kernel/mm/paging.h kernel/drivers/network/protocols/tcp_connection.h
 	$(CC) $(CFLAGS) -c -o kernel/kernel.o $(KERNEL_SRC)
 
 kernel/idt.o: $(IDT_SRC) kernel/idt.h
@@ -524,7 +528,7 @@ kernel/drivers/network/drivers/virtio_net/virtio_net.o: $(VIRTIO_NET_SRC) kernel
 kernel/drivers/network/protocols/ethernet.o: $(ETHERNET_SRC) kernel/drivers/network/protocols/ethernet.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/protocols/ethernet.o $(ETHERNET_SRC)
 
-kernel/drivers/network/protocols/arp.o: $(ARP_SRC) kernel/drivers/network/protocols/arp.h kernel/drivers/network/protocols/ethernet.h kernel/drivers/network/nic.h
+kernel/drivers/network/protocols/arp.o: $(ARP_SRC) kernel/drivers/network/protocols/arp.h kernel/drivers/network/protocols/ethernet.h kernel/drivers/network/protocols/tcp_connection.h kernel/drivers/network/nic.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/protocols/arp.o $(ARP_SRC)
 
 kernel/drivers/network/protocols/ip.o: $(IP_SRC) kernel/drivers/network/protocols/ip.h kernel/drivers/network/protocols/arp.h kernel/drivers/network/protocols/route.h kernel/drivers/network/dhcp/dhcp.h
@@ -548,16 +552,16 @@ kernel/drivers/network/protocols/tcp_connection.o: $(TCP_CONNECTION_SRC) kernel/
 kernel/drivers/network/dns/dns.o: $(DNS_SRC) kernel/drivers/network/dns/dns.h kernel/drivers/network/protocols/udp.h kernel/drivers/network/protocols/ip.h kernel/drivers/network/protocols/tcp_connection.h kernel/serial_log.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/dns/dns.o $(DNS_SRC)
 
-kernel/drivers/network/dhcp/dhcp.o: $(DHCP_SRC) kernel/drivers/network/dhcp/dhcp.h kernel/drivers/network/protocols/udp.h kernel/drivers/network/protocols/ip.h kernel/drivers/network/nic.h kernel/drivers/network/protocols/ethernet.h kernel/drivers/network/protocols/arp.h kernel/drivers/network/dns/dns.h kernel/drivers/network/network_config.h
+kernel/drivers/network/dhcp/dhcp.o: $(DHCP_SRC) kernel/drivers/network/dhcp/dhcp.h kernel/drivers/network/protocols/udp.h kernel/drivers/network/protocols/ip.h kernel/drivers/network/protocols/tcp_connection.h kernel/drivers/network/nic.h kernel/drivers/network/protocols/ethernet.h kernel/drivers/network/protocols/arp.h kernel/drivers/network/dns/dns.h kernel/drivers/network/network_config.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/dhcp/dhcp.o $(DHCP_SRC)
 
 kernel/drivers/network/network_config.o: $(NETWORK_CONFIG_SRC) kernel/drivers/network/network_config.h kernel/drivers/network/dhcp/dhcp.h kernel/drivers/network/protocols/ip.h kernel/drivers/network/dns/dns.h kernel/fs.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/network_config.o $(NETWORK_CONFIG_SRC)
 
-kernel/drivers/network/socket.o: $(SOCKET_SRC) kernel/drivers/network/socket.h kernel/drivers/network/core/net_ports.h kernel/drivers/network/protocols/tcp.h kernel/drivers/network/protocols/udp.h kernel/drivers/network/nic.h kernel/sched/task.h kernel/drivers/timer/pit.h
+kernel/drivers/network/socket.o: $(SOCKET_SRC) kernel/drivers/network/socket.h kernel/drivers/network/core/net_ports.h kernel/drivers/network/protocols/tcp.h kernel/drivers/network/protocols/tcp_connection.h kernel/drivers/network/protocols/udp.h kernel/drivers/network/nic.h kernel/sched/task.h kernel/drivers/timer/pit.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/socket.o $(SOCKET_SRC)
 
-kernel/drivers/network/http_server.o: $(HTTP_SERVER_SRC) kernel/drivers/network/http_server.h kernel/drivers/network/http_protocol.h kernel/drivers/network/socket.h kernel/fs.h kernel/serial_log.h kernel/drivers/timer/pit.h
+kernel/drivers/network/http_server.o: $(HTTP_SERVER_SRC) kernel/drivers/network/http_server.h kernel/drivers/network/http_protocol.h kernel/drivers/network/socket.h kernel/drivers/network/protocols/tcp_connection.h kernel/fs.h kernel/serial_log.h kernel/drivers/timer/pit.h
 	$(CC) $(CFLAGS) -c -o kernel/drivers/network/http_server.o $(HTTP_SERVER_SRC)
 
 kernel/drivers/network/remote_shell.o: kernel/drivers/network/remote_shell.cpp kernel/drivers/network/remote_shell.h kernel/drivers/network/socket.h kernel/fs.h kernel/vfs.h kernel/utils.h kernel/user_auth.h kernel/string.h kernel/sched/task.h

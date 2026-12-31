@@ -177,6 +177,9 @@ artifacts. Checks:
 - `tests/install-smoke.sh` — boot the installed disk without an ISO;
 - `make release` — `dist/knitos-<version>-x86.{iso,img}` and checksums.
 
+Version 0.13.0: HTTPS — `httpd` also serves TLS 1.3 on :8443 with
+ChaCha20-Poly1305, X25519 and a self-signed Ed25519 certificate (see
+`docs/HTTPS.md`).
 Version 0.12.0: application layer — `pkg` local repository/package manager
 with SHA-256 verification, `config` KEY=VALUE editor and userland `systemctl`.
 Version 0.11.0: embedded Lua 5.4.8 (`lua.elf`, CGI under httpd), dynamic

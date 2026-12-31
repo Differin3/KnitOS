@@ -7,7 +7,7 @@
 [![CI](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Differin3/KnitOS/actions/workflows/c-cpp.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-i686%20(x86)-lightgrey.svg)](#requirements)
-[![Version](https://img.shields.io/badge/version-0.12.0-informational.svg)](#)
+[![Version](https://img.shields.io/badge/version-0.13.0-informational.svg)](#)
 
 **English · [Русский](README.ru.md)**
 
@@ -40,7 +40,7 @@ KnitOS is a monolithic **32-bit x86** kernel that boots via **GRUB Multiboot2** 
 It targets both **VGA text mode** and **framebuffer** consoles, runs in QEMU, and can be exercised over a **serial console** (`COM1`) — which makes it easy to script and test.
 
 ```
-KnitOS 0.12.0 (dev-disk-AHCI-PCI)
+KnitOS 0.13.0 (dev-disk-AHCI-PCI)
 ```
 
 ## Features
@@ -85,6 +85,8 @@ KnitOS 0.12.0 (dev-disk-AHCI-PCI)
 - User-space CLI tools over SSH: `ls [-l] [-a] [path...]` (sorted, hidden files only with `-a`), `grep [-i] [-n] [-v]`, `rmdir`, full-screen `nano` editor (`^O`/`^S` save, `^X` exit), `sshkey`, plus native coreutils (`mkdir`, `cp`, `mv`, `stat`, `chmod`, `chown`, `head`, `tail`, `wc`, `sort`, `uniq`, `tee`, `base64`, `sha256sum`) and shell pipelines/redirection (`|`, `<`, `>`, `>>`)
 - Archives & compression: `tar` (ustar create/list/extract, `-C`), `gzip`/`gunzip`/`zcat`, `zip`/`unzip`; raw DEFLATE/INFLATE comes from a small vendored **miniz** core (small utilities still link only the needed compressor or decompressor half per ELF)
 - **Lua 5.4.8** (`lua.elf`): full core + base/table/string/math/utf8/coroutine/io/os/debug, plus CGI scripts `*.lua` under `/www` served by `httpd` with `QUERY_STRING` and CGI/1.1 environment
+- **HTTPS**: `httpd` also listens on **8443** with TLS 1.3 (ChaCha20-Poly1305, X25519, self-signed Ed25519 certificate `CN=knitos.local`); static files and Lua CGI work over TLS
+- **Default site**: `/www/index.html` is a self-contained KnitOS landing page (dark theme, capabilities, terminal mockup, SSH/CGI and architecture sections), served over both HTTP and HTTPS
 - Search, links and text tools: `find [-name] [-type]`, `ln [-s]`, `readlink`, `cut`, `tr`, `xxd`, `seq`, `basename`, `dirname`; the `symlink`/`readlink` syscalls were added for them
 - Russian is a first-class documentation language: policy, terminology and the architecture guide are maintained in Russian and English on equal terms — see [docs/LANGUAGE_POLICY.md](docs/LANGUAGE_POLICY.md) and [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md)
 - Cyrillic in the local console: Terminus 8x16 font (Latin, Cyrillic, punctuation), a UTF-8 decoder in the terminal, framebuffer rendering and VGA plane-2 font loading; `cat` of a UTF-8 file renders Russian. **Alt+Shift switches the US/Russian keyboard layout** (ЙЦУКЕН/JCUKEN layout, UTF-8 input; special key codes moved out of the UTF-8 byte range)
@@ -198,7 +200,7 @@ image directly (no ISO):
 
 ```bash
 qemu-system-i386 -m 256 -display none -serial stdio -boot c \
-  -drive file=dist/knitos-0.12.0-x86.img,if=none,format=raw,id=disk0 \
+  -drive file=dist/knitos-0.13.0-x86.img,if=none,format=raw,id=disk0 \
   -device ich9-ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0 \
   -netdev user,id=net0 -device rtl8139,netdev=net0
 ```
